@@ -35,7 +35,7 @@ fn main() {
 }
 ```
 
-Use `MatchMode::Prefix` or `MatchMode::Full` to start only at the window's lower bound. The VM polls for interruptions during scans and long literal comparisons. An interrupted operation returns `MatchError::Interrupted`. The program remains reusable.
+Use `MatchMode::Prefix` or `MatchMode::Full` to start only at the window's lower bound. Both modes require `next == window.pos` and return `MatchError::InvalidWindow` otherwise. The VM polls for interruptions during scans and long literal comparisons. An interrupted operation returns `MatchError::Interrupted`. The program remains reusable.
 
 ## Inspect a byte pattern
 

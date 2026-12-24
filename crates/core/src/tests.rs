@@ -382,6 +382,19 @@ fn vm_modes_and_anchors() {
 }
 
 #[test]
+fn only_search_accepts_a_later_candidate() {
+    let subject = Source::Text(&[97, 97]);
+    let mut r = request(&subject, 0, 2);
+    r.next = 1;
+    let p = ok("a");
+    assert_eq!(p.find(r, &mut Polls(0)).unwrap().unwrap().span, 1..2);
+    for mode in [MatchMode::Prefix, MatchMode::Full] {
+        r.mode = mode;
+        assert_eq!(p.find(r, &mut Polls(0)), Err(MatchError::InvalidWindow));
+    }
+}
+
+#[test]
 fn vm_empty_guard_and_errors() {
     let subject = Source::Text(&[97, 98, 99]);
     let mut r = request(&subject, 0, 3);

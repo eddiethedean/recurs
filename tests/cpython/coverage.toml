@@ -302,7 +302,8 @@ package = [
 "ReTests.test_other_escapes" = "0.9"
 "ReTests.test_pattern_compare" = "0.9"
 "ReTests.test_pattern_compare_bytes" = "0.6"
-"ReTests.test_pickling" = "0.9"
+# Spawn must serialize Pattern.sub for test_regression_gh94675.
+"ReTests.test_pickling" = "0.8"
 "ReTests.test_possessive_quantifiers" = "0.5"
 "ReTests.test_possible_set_operations" = "0.9"
 "ReTests.test_prefixmatch_getitem" = "0.4"

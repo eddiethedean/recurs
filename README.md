@@ -15,6 +15,8 @@ assert recurs.match(rb"\A\xff", b"\xff!") is not None
 
 **Literal matcher preview.** Use exact literals, escapes, noncapturing sequences and start or end anchors. More complex patterns can compile for inspection. Execution raises `UnsupportedFeature` for classes, dot, case folding, captures, alternation, repetition and advanced syntax. Iteration, splitting and replacement are still in development.
 
+Each Python call encodes the entire `str` subject, even when `pos` and `endpos` limit the match to one character. Calling `match` at every offset can therefore take quadratic time. Immutable `bytes` are borrowed directly. Other contiguous buffers are copied.
+
 ## Choose a package
 
 | Package | Install | What you can do in 0.3.0 |

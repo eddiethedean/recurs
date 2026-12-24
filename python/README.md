@@ -56,6 +56,8 @@ with warnings.catch_warnings(record=True) as notices:
 
 **Preview limits.** A pattern such as `(?P<id>[0-9]+)` compiles and exposes its group metadata. Matching raises `UnsupportedFeature` for classes, captures, repeats, branches, dot, case folding and advanced constructs. Iteration, splitting and replacement also raise this exception. Compilation itself can raise it for named Unicode escapes or `DEBUG`.
 
+Each Python call encodes the entire `str` subject, even when `pos` and `endpos` limit the match to one character. Calling `match` at every offset can therefore take quadratic time. Immutable `bytes` are borrowed directly. Other contiguous buffers are copied.
+
 The parser limits nesting to 96 groups. Group identifiers beyond Latin-1 and exact `DEBUG` output are also pending. The compiler never delegates to the standard library’s regex engine.
 
 [Compatibility results](https://github.com/eddiethedean/recurs/blob/v0.3.0/CONTRIBUTING.md#compatibility-baseline) · [Roadmap](https://github.com/eddiethedean/recurs/blob/v0.3.0/design.md#phase-03-basic-vm-and-literals) · [MIT license](https://github.com/eddiethedean/recurs/blob/v0.3.0/LICENSE)

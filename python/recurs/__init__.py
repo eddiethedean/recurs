@@ -148,6 +148,12 @@ class Match:
     pos = property(lambda self: self._pos)
     endpos = property(lambda self: self._endpos)
 
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
     def start(self, group=0, /):
         _check_group(group)
         return self._start

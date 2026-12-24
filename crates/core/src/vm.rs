@@ -45,6 +45,7 @@ pub enum MatchMode {
 pub struct Request<'a> {
     pub subject: &'a dyn Subject,
     pub window: SearchWindow,
+    /// Search starts here. Prefix and Full require this to equal window.pos.
     pub next: usize,
     pub mode: MatchMode,
     pub forbidden_empty: Option<usize>,
@@ -98,6 +99,7 @@ impl Program {
         if request.window.pos > len
             || request.window.endpos > len
             || request.next < request.window.pos
+            || (request.mode != MatchMode::Search && request.next != request.window.pos)
         {
             return Err(MatchError::InvalidWindow);
         }

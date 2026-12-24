@@ -1,5 +1,6 @@
 """Phase 0.3 contract. Run with python -I literal_checks.py host or wheel."""
 
+import copy
 import linecache
 import sys
 import unittest
@@ -31,6 +32,13 @@ class LiteralChecks(unittest.TestCase):
         # Names keep their definition order, including nested groups.
         p = re.compile("(?P<z>(?P<b>a))(c)(?P<m>d)")
         self.assertEqual(list(p.groupindex.items()), [("z", 1), ("b", 2), ("m", 4)])
+
+    def test_match_copy(self):
+        for pattern, subject in [("ab", "xab"), (b"ab", b"xab")]:
+            match = re.search(pattern, subject)
+            self.assertIsInstance(match, re.Match)
+            self.assertIs(copy.copy(match), match)
+            self.assertIs(copy.deepcopy(match), match)
 
     def test_warning_location(self):
         names = ["search", "match", "fullmatch"]
