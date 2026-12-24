@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from reference import migrate, old_pin, publication_check, release_base
-from report import OWNERS, TARGETS, compare, compiler_errors
+from report import OWNERS, TARGETS, compare, milestone_errors
 from subprocess_checks import check_children, supervise
 from worker import Results, Routing, probe_operations
 
@@ -17,20 +17,22 @@ def crash():
 
 
 class Checks(unittest.TestCase):
-    def test_compiler_targets_require_pass(self):
+    def test_milestone_targets_require_pass(self):
         cases = {
             f"test.test_re.{key}": {"status": "pass"}
             for key, target in TARGETS.items()
-            if target == "0.2"
+            if target in ("0.2", "0.3")
         }
-        self.assertEqual(len(cases), 5)
-        self.assertFalse(compiler_errors(cases))
-        key = "test.test_re.ReTests.test_error"
-        for status in ("unsupported", "fail", "skip"):
-            cases[key]["status"] = status
-            self.assertIn(key, compiler_errors(cases)[0])
-        del cases[key]
-        self.assertIn(key, compiler_errors(cases)[0])
+        self.assertEqual(len(cases), 9)
+        self.assertFalse(milestone_errors(cases))
+        for key in cases:
+            for status in ("unsupported", "fail", "skip"):
+                self.assertIn(
+                    key, milestone_errors({**cases, key: {"status": status}})[0]
+                )
+            missing = cases.copy()
+            del missing[key]
+            self.assertIn(key, milestone_errors(missing)[0])
 
     def test_package_regression(self):
         key = "test.test_re.ReTests.test_constants"

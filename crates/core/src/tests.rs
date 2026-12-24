@@ -319,3 +319,129 @@ fn decimal_limit_and_range_tokens() {
     assert_eq!(e.message, r"bad character range \x-a");
     assert_eq!(e.position, Some(3));
 }
+
+struct Polls(usize);
+impl InterruptCheck for Polls {
+    fn interrupted(&mut self) -> bool {
+        self.0 += 1;
+        self.0 == 2
+    }
+}
+
+fn request(subject: &dyn Subject, pos: isize, end: isize) -> Request<'_> {
+    let window = SearchWindow::new(subject.unit_count(), pos, end);
+    Request {
+        subject,
+        window,
+        next: window.pos,
+        mode: MatchMode::Search,
+        forbidden_empty: None,
+    }
+}
+
+#[test]
+fn vm_modes_and_anchors() {
+    use MatchMode::*;
+    for (pat, s, lo, hi, expected) in [
+        ("aab", "aaab", 0, 4, [Some(1..4), None, None]),
+        ("ab", "xaby", 1, 3, [Some(1..3), Some(1..3), Some(1..3)]),
+        ("ab", "xaby", 1, 2, [None, None, None]),
+        ("", "abc", 2, 1, [None, Some(2..2), None]),
+        ("", "abc", 9, 9, [Some(3..3), Some(3..3), Some(3..3)]),
+        (r"\Ab", "a\nb", 2, 3, [None, None, None]),
+        ("^b", "a\nb", 2, 3, [None, None, None]),
+        (
+            "(?m:^b)",
+            "a\nb",
+            2,
+            3,
+            [Some(2..3), Some(2..3), Some(2..3)],
+        ),
+        ("b$", "ab\nx", 1, 3, [Some(1..2), Some(1..2), None]),
+        (r"b\Z", "ab\nx", 1, 3, [None, None, None]),
+        (r"b\z", "ab\nx", 1, 2, [Some(1..2), Some(1..2), Some(1..2)]),
+    ] {
+        let points = s.chars().map(u32::from).collect::<Vec<_>>();
+        for (p, subject) in [
+            (ok(pat), Source::Text(&points)),
+            (
+                compile(profile(), Source::Bytes(pat.as_bytes()), 0)
+                    .result
+                    .unwrap(),
+                Source::Bytes(s.as_bytes()),
+            ),
+        ] {
+            let mut r = request(&subject, lo, hi);
+            for (mode, want) in [Search, Prefix, Full].into_iter().zip(&expected) {
+                r.mode = mode;
+                let actual = p.find(r, &mut Polls(0)).unwrap().map(|m| m.span);
+                assert_eq!(&actual, want, "{pat:?} {mode:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn vm_empty_guard_and_errors() {
+    let subject = Source::Text(&[97, 98, 99]);
+    let mut r = request(&subject, 0, 3);
+    let p = ok("");
+    for start in [1, 3] {
+        r.next = start;
+        r.forbidden_empty = Some(start);
+        let got = p.find(r, &mut Polls(0)).unwrap().map(|m| m.span);
+        assert_eq!(got, if start == 1 { Some(2..2) } else { None });
+    }
+    assert_eq!(
+        ok("x[ab]").find(r, &mut Polls(0)),
+        Err(MatchError::Unsupported)
+    );
+    assert_eq!(
+        p.find(request(&Source::Bytes(b""), 0, 0), &mut Polls(0)),
+        Err(MatchError::WrongKind)
+    );
+    r.window.endpos = 4;
+    assert_eq!(p.find(r, &mut Polls(0)), Err(MatchError::InvalidWindow));
+}
+
+#[test]
+fn interrupts_stop_scans_and_long_literals() {
+    let units = vec![97; 10000];
+    let subject = Source::Text(&units);
+    for (p, mode, hit) in [
+        (ok("b"), MatchMode::Search, false),
+        (ok(&"a".repeat(units.len())), MatchMode::Full, true),
+    ] {
+        let mut r = request(&subject, 0, isize::MAX);
+        r.mode = mode;
+        let mut polls = Polls(0);
+        assert_eq!(p.find(r, &mut polls), Err(MatchError::Interrupted));
+        assert_eq!(polls.0, 2);
+        assert_eq!(p.find(r, &mut polls).unwrap().is_some(), hit);
+    }
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn end_anchor_preserves_large_spans() {
+    struct VirtualText(usize);
+    impl Subject for VirtualText {
+        fn unit_count(&self) -> usize {
+            self.0
+        }
+        fn is_bytes(&self) -> bool {
+            false
+        }
+        fn unit(&self, i: usize) -> u32 {
+            assert!(i < self.0);
+            97
+        }
+    }
+    let p = ok("$");
+    for n in [1usize << 31, 1usize << 32] {
+        let end = n + 1;
+        let subject = VirtualText(end);
+        let r = request(&subject, (n - 1) as isize, isize::MAX);
+        assert_eq!(p.find(r, &mut Polls(0)).unwrap().unwrap().span, end..end);
+    }
+}

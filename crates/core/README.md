@@ -1,14 +1,41 @@
-# recurs-core 0.2.0
+# recurs-core 0.3.0
 
 Compile Python regular expressions in Rust and inspect their structure without running a Python interpreter. The crate has zero external dependencies. Choose a CPython profile from 3.11 through 3.15 to select the syntax rules.
 
-**Compiler preview.** This release produces immutable programs and diagnostics. It does not execute matches.
+**Literal matcher preview.** Execute literals and anchors on bytes or code points. Inspect richer programs at compile time. Unsupported instructions return `MatchError::Unsupported` before scanning.
 
 ## Install
 
 ```sh
-cargo add recurs-core@0.2.0
+cargo add recurs-core@0.3.0
 ```
+
+## Search a byte subject
+
+```rust
+use recurs_core::{compile, InterruptCheck, MatchMode, Profile, Request, SearchWindow, Source};
+
+struct Run;
+impl InterruptCheck for Run {
+    fn interrupted(&mut self) -> bool { false }
+}
+
+fn main() {
+    let profile = Profile::for_python(3, 14).unwrap();
+    let program = compile(profile, Source::Bytes(b"BUG"), 0).result.unwrap();
+    let input = b"X BUG";
+    let request = Request {
+        subject: &Source::Bytes(input),
+        window: SearchWindow::new(input.len(), 0, isize::MAX),
+        next: 0,
+        mode: MatchMode::Search,
+        forbidden_empty: None,
+    };
+    assert_eq!(program.find(request, &mut Run).unwrap().unwrap().span, 2..5);
+}
+```
+
+Use `MatchMode::Prefix` or `MatchMode::Full` to start only at the window's lower bound. The VM polls for interruptions during scans and long literal comparisons. An interrupted operation returns `MatchError::Interrupted`. The program remains reusable.
 
 ## Inspect a byte pattern
 
@@ -63,4 +90,4 @@ Read `output.warnings` even when compilation fails. Warnings retain their source
 
 The crate was called `rust-re-core` in 0.1.0. Use `recurs_core` in Rust imports.
 
-[API documentation](https://docs.rs/recurs-core/0.2.0/recurs_core/) · [Compatibility results](https://github.com/eddiethedean/recurs/blob/v0.2.0/CONTRIBUTING.md#compatibility-baseline) · [MIT license](https://github.com/eddiethedean/recurs/blob/v0.2.0/LICENSE)
+[API documentation](https://docs.rs/recurs-core/0.3.0/recurs_core/) · [Compatibility results](https://github.com/eddiethedean/recurs/blob/v0.3.0/CONTRIBUTING.md#compatibility-baseline) · [MIT license](https://github.com/eddiethedean/recurs/blob/v0.3.0/LICENSE)

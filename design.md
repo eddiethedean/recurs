@@ -1,6 +1,6 @@
 # recurs design — A Python-compatible regex engine written in Rust
 
-**Status** — [0.2.0 parser and compiler preview](README.md). The Rust core compiles patterns and the wheel exposes diagnostics. Execution begins in 0.3. The examples below define expected behavior for the planned engine and run against CPython today.
+**Status** — [0.3.0 literal matcher preview](README.md). The standalone VM and Python wheel execute exact literals and anchors. The examples below also describe planned features that currently require CPython.
 
 ## 1. What callers can expect
 
@@ -583,7 +583,7 @@ Use the same expected spans in core tests and the [isolated Python fixture](test
 | Search for `aab` in `aaab` | Retry at offset 1 after the partial match fails. Return `(1, 4)`. Prefix and full match miss. |
 | Match `ab` in `xaby` with bounds `(1, 3)` | All three modes give `(1, 3)`. Shortening the window to `(1, 2)` makes all three miss. |
 | Either bound outside `[-sys.maxsize - 1, sys.maxsize]` | All compiled matching methods raise `OverflowError` for text and bytes, even when the subject has the wrong kind. The two representable extremes clip to zero and the subject length. |
-| Search across 2³¹ and 2³² on a 64-bit target | For each boundary `n`, use a logical length of `n + 1` and start at `n - 1`. The [Rust window tests](crates/core/src/window.rs) require all three starts through `n + 1` without allocating the subject. When the VM lands, use a synthetic reader to verify that `$` returns the span `(n + 1, n + 1)`. |
+| Search across 2³¹ and 2³² on a 64-bit target | For each boundary `n`, use a logical length of `n + 1` and start at `n - 1`. The [Rust window tests](crates/core/src/window.rs) require all three starts through `n + 1` without allocating the subject. The [synthetic reader test](crates/core/src/tests.rs) verifies that `$` returns the span `(n + 1, n + 1)`. |
 | Empty pattern on `abc` with bounds `(2, 1)` | Prefix match returns `(2, 2)` and keeps both bounds. Search and full match miss. Clipping `(9, 9)` gives `(3, 3)` in all modes. |
 | Search for an empty pattern on `abc` starting at 1 with an empty result forbidden at 1 | The core returns `(2, 2)`. Forbidding the only candidate at the end of the subject exhausts search. |
 | Start anchors at offset 2 in `a\nb` | `\Ab` and `^b` miss. `(?m:^b)` can see the preceding newline and succeeds. |
@@ -593,9 +593,7 @@ Use the same expected spans in core tests and the [isolated Python fixture](test
 
 #### Release checks and measurements
 
-Run `python -I tests/cpython/literal_checks.py host` on each [pin](tests/cpython/versions.toml) to verify the expectations today. When the VM lands, run both `host` and `wheel` modes from [the suite runner](tests/cpython/run_suite.py) outside the checkout. Update [the compiler fixture](tests/cpython/compile_checks.py) to require a pattern on valid inputs. Include negative execution checks for unsupported programs and retain the isolated routing probes.
-
-Before tagging `0.3.0`, extend [the reporter](tests/cpython/report.py) and its self-tests to require all five 0.2 targets and these four [0.3 targets](tests/cpython/coverage.toml) on every pin. A missing, skipped, unsupported or failing target blocks release.
+The [suite runner](tests/cpython/run_suite.py) runs compiler and literal fixtures on the host and installed wheel outside the checkout, then checks [signal propagation](tests/cpython/interrupt_check.py) in a supervised child. The [reporter](tests/cpython/report.py) requires all five 0.2 targets and these four [0.3 targets](tests/cpython/coverage.toml) on every pin. A missing, skipped, unsupported or failing target blocks release.
 
 | Official case under `ReTests` | What it verifies |
 | --- | --- |
@@ -606,4 +604,4 @@ Before tagging `0.3.0`, extend [the reporter](tests/cpython/report.py) and its s
 
 Keep running the complete suite under the [regression rules](#development-and-release-criteria) against the latest qualifying 0.2.x release. Two tests cover more than their names suggest. `test_search_coverage` needs `\s` and a capturing group in 0.4. The timed `test_search_anchor_at_beginning` also exercises splitting, iteration and substitution through 0.8. It allows 0.1 seconds for ten operations on 10 million characters, so it depends on the early stop for start anchors in the baseline VM. Both remain package tests. Publish all five reports and record verified gains in the reviewed baseline.
 
-For the first [performance measurements](#performance-and-memory-budgets), use precompiled `BUG-` on 32 B, 4 KiB and 1 MiB ASCII, multibyte text and raw bytes. Put the literal at the end or omit it. Verify spans before timing. Compare stdlib and the VM in fresh processes, including Python conversion and match construction. Report three round medians, dispersion, peak resident memory, input sizes, interpreter, platform, build and reproduction command. Default execution uses the VM in 0.3. Record these measurements as a baseline and retain the 1.0 workloads and thresholds for release qualification.
+See the [recorded baseline](benchmarks/README.md). For the first [performance measurements](#performance-and-memory-budgets), use precompiled `BUG-` on 32 B, 4 KiB and 1 MiB ASCII, multibyte text and raw bytes. Put the literal at the end or omit it. Verify spans before timing. Compare stdlib and the VM in fresh processes, including Python conversion and match construction. Report three round medians, dispersion, peak resident memory, input sizes, interpreter, platform, build and reproduction command. Default execution uses the VM in 0.3. Record these measurements as a baseline and retain the 1.0 workloads and thresholds for release qualification.

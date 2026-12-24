@@ -10,7 +10,7 @@ cargo tree --locked -p recurs-core
 python3.14 -m venv .venv
 .venv/bin/python -m pip install maturin==1.14.1
 .venv/bin/maturin build --locked --release -i .venv/bin/python
-.venv/bin/python -m pip install --force-reinstall --no-deps target/wheels/recurs-0.2.0-cp314-*.whl
+.venv/bin/python -m pip install --force-reinstall --no-deps target/wheels/recurs-0.3.0-cp314-*.whl
 .venv/bin/python tests/cpython/test_harness.py
 .venv/bin/python tests/cpython/run_suite.py
 ```
@@ -19,21 +19,21 @@ The harness self-tests deliberately crash a child and time out workers, includin
 
 ## Compatibility baseline
 
-The runner checks [compiler diagnostics](tests/cpython/compile_checks.py) against the host and installed wheel, then executes the pinned suite twice outside the checkout in isolated processes. The second run redirects the suite's public regex imports to the installed wheel. It verifies the import and reruns a constants test with an injected fault to check failure detection. The original CPython files and the host's global module registry remain independent of the redirection.
+The runner checks [compiler diagnostics](tests/cpython/compile_checks.py) and [literal matches](tests/cpython/literal_checks.py) against the host and installed wheel, then executes the pinned suite twice outside the checkout in isolated processes. A separate supervised child checks signal propagation in the installed wheel. The second suite run redirects the suite's public regex imports to the installed wheel. It verifies the import and reruns a constants test with an injected fault to check failure detection. The original CPython files and the host's global module registry remain independent of the redirection.
 
-Local 0.2 results on macOS arm64 are shown below. Package counts exclude host-only checks and upstream skips. Every pin passes the five assigned compiler cases, the group name exception checks and the previously passing cases. The symbolic group error test also passes from 3.12.
+Local 0.3 results on macOS arm64 are shown below. Package counts exclude host-only checks and upstream skips. Every pin passes the five assigned compiler cases, four literal matcher cases, the group name exception checks and the previously passing cases. The symbolic group error test also passes from 3.12.
 
 | CPython | Collected | Host only | Skipped | Package passes | Unsupported | Failed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 3.11.14 | 158 | 2 | 2 | 8/154 | 141 | 5 |
-| 3.12.13 | 164 | 3 | 3 | 9/158 | 144 | 5 |
-| 3.13.11 | 165 | 3 | 3 | 10/159 | 144 | 5 |
-| 3.14.10 | 166 | 3 | 3 | 10/160 | 145 | 5 |
-| 3.15.0 | 167 | 2 | 3 | 10/162 | 146 | 6 |
+| 3.11.14 | 158 | 2 | 2 | 33/154 | 116 | 5 |
+| 3.12.13 | 164 | 3 | 3 | 33/158 | 120 | 5 |
+| 3.13.11 | 165 | 3 | 3 | 34/159 | 120 | 5 |
+| 3.14.10 | 166 | 3 | 3 | 34/160 | 121 | 5 |
+| 3.15.0 | 167 | 2 | 3 | 34/162 | 122 | 6 |
 
-Known failures cover mutable placeholder types, missing private compiler helpers, flag formatting and the 3.15 module version warning. Each outstanding case has a [target milestone](tests/cpython/coverage.toml). The [reviewed baseline](tests/cpython/baseline.json) records outcomes by interpreter, revision and test ID.
+Known failures cover mutable types, missing private compiler helpers, flag formatting and the 3.15 module version warning. Each outstanding case has a [target milestone](tests/cpython/coverage.toml). The [reviewed baseline](tests/cpython/baseline.json) records outcomes by interpreter, revision and test ID.
 
-The 0.2 check requires a package pass for every 0.2 target and accepts the remaining recorded gaps. It rejects missing tests, regressions, broken host baselines, worker failures, new skips, changed skip reasons and changes to existing test ownership. Each baseline records skip reasons and lists host-only and mixed IDs under `ownership`. Other IDs belong to the package. Record new passes by moving their IDs into the pass list. The worker follows package calls through Python helpers to detect delegation to stdlib `re`. Separate probes cover flags, bytes and compiled patterns.
+The 0.3 check requires a package pass for every 0.2 and 0.3 target and accepts the remaining recorded gaps. It rejects missing tests, regressions, broken host baselines, worker failures, new skips, changed skip reasons and changes to existing test ownership. Each baseline records skip reasons and lists host-only and mixed IDs under `ownership`. Other IDs belong to the package. Record new passes by moving their IDs into the pass list. The worker follows package calls through Python helpers to detect delegation to stdlib `re`. Separate probes cover flags, bytes and compiled patterns.
 
 Pass a previous release’s baseline path to `run_suite.py` for a same-pin comparison. For older baselines without ownership data, keep that release’s `coverage.toml` beside the JSON file.
 
@@ -43,7 +43,7 @@ Each run writes a Markdown dashboard, raw outcomes, subprocess logs, ownership, 
 
 ## Publishing
 
-The [release workflow](.github/workflows/release.yml) runs on new Git tags matching `v*.*.*`. Set the version in the workspace `Cargo.toml` first. A new tag such as `v0.2.0` must match that version exactly. Only tag a reviewed commit intended for public distribution.
+The [release workflow](.github/workflows/release.yml) runs on new Git tags matching `v*.*.*`. Set the version in the workspace `Cargo.toml` first. A new tag such as `v0.3.0` must match that version exactly. Only tag a reviewed commit intended for public distribution.
 
 To publish manually, run the Release workflow from `main` and enter the workspace version. Enable `publish-crate` to publish `recurs-core` to crates.io before uploading the Python distributions to PyPI.
 

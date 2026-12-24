@@ -73,16 +73,16 @@ def historical_owners(baseline, expected):
     return groups
 
 
-def compiler_errors(wheel):
-    """All 0.2 targets are package tests present on every pin."""
+def milestone_errors(wheel):
+    """All 0.2 and 0.3 targets are package tests present on every pin."""
     errors = []
     for short, milestone in TARGETS.items():
-        if milestone != "0.2":
+        if milestone not in ("0.2", "0.3"):
             continue
         key = f"test.test_re.{short}"
         status = wheel.get(key, {}).get("status", "missing")
         if owner(key) != "package" or status != "pass":
-            errors.append(f"{key}: required 0.2 package pass, got {status}")
+            errors.append(f"{key}: required {milestone} package pass, got {status}")
     return errors
 
 
@@ -102,7 +102,7 @@ def report(version, sha, out, baseline, *, current=True):
         reasons=expected["skip_reasons"] if current else expected.get("skip_reasons"),
     )
     if current:
-        errors.extend(compiler_errors(wheel))
+        errors.extend(milestone_errors(wheel))
         for key, row in wheel.items():
             if row["status"] == "pass" and previous[key] != "pass":
                 errors.append(f"{key}: record the new pass in baseline.json")

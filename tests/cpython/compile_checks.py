@@ -1,9 +1,8 @@
-"""Run in isolated mode with the host or installed 0.2 wheel."""
+"""Run in isolated mode with the host or installed wheel."""
 
 import sys
 import unittest
 import warnings
-from contextlib import nullcontext
 
 if sys.argv[1:] == ["wheel"]:
     import recurs as re
@@ -13,16 +12,14 @@ else:
     raise SystemExit("expected host or wheel")
 
 checks = unittest.TestCase()
-preview = re.__name__ == "recurs"
 if sys.version_info >= (3, 13):
     assert re.PatternError is re.error
 
 
 def check_valid(source):
-    with checks.assertRaises(re.UnsupportedFeature) if preview else nullcontext():
-        pattern = re.compile(source)
-    if not preview:
-        assert isinstance(pattern, re.Pattern)
+    # Every successfully compiled program exposes its metadata.
+    pattern = re.compile(source)
+    assert isinstance(pattern, re.Pattern)
 
 
 def check_error(source, message, pos, line=1, column=None):

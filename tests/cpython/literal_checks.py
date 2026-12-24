@@ -83,6 +83,7 @@ class LiteralChecks(unittest.TestCase):
             ("^b", "a\nb", 0, 3, None, None, None),
             ("(?m:^b)", "a\nb", 0, 3, (2, 3), None, None),
             ("b$", "ab\nx", 1, 3, (1, 2), (1, 2), None),
+            ("(?m)$", "a\n", 1, 0, None, (1, 1), None),
             ("(?m)b$", "ab\nx", 0, 4, (1, 2), None, None),
             (r"b\Z", "ab\nx", 1, 3, None, None, None),
             (r"b\Z", "ab\nx", 1, 2, (1, 2), (1, 2), (1, 2)),
@@ -112,6 +113,19 @@ class LiteralChecks(unittest.TestCase):
                         self.assertEqual(m.group(), subject[slice(*span)])
                         self.assertEqual(m.group(0), m.group())
                         self.assertEqual((m.lastindex, m.lastgroup), (None, None))
+
+    def test_execution_boundary(self):
+        self.assertEqual(re.search(r"(?x:a \# b)", "xa#b").span(), (1, 4))
+        self.assertEqual(re.search("a", "aaa").span(), (0, 1))
+        if re.__name__ == "recurs":
+            for source in ("x[ab]", "x.", "x(a)", "xa*", "x|a", "x(?i:a)", r"x\b"):
+                p = re.compile(source)
+                for subject in ("", "y", "xa"):
+                    with (
+                        self.subTest(source=source, subject=subject),
+                        self.assertRaises(re.UnsupportedFeature),
+                    ):
+                        p.search(subject)
 
     def test_subject_units(self):
         for pattern, subject in [("🔧\ud800", "é🔧\ud800!"), (b"\xff\0", b"x\xff\0!")]:
