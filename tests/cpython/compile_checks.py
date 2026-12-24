@@ -129,3 +129,48 @@ if sys.version_info < (3, 13):
     assert caught.exception.pos is None
 else:
     check_error("(?tx)", "unknown extension ?t", 1)
+
+for flags in (1 << 31, 1 << 32, -(1 << 32)):
+    with checks.assertRaises(OverflowError):
+        re.compile("a", flags)
+    with checks.assertRaises(re.error):
+        re.compile("(", flags)
+
+if sys.version_info < (3, 13):
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        with checks.assertRaises(re.error):
+            re.compile("(", re.TEMPLATE)
+        assert [(w.category, str(w.message)) for w in seen] == [
+            (
+                DeprecationWarning,
+                (
+                    "The re.TEMPLATE/re.T flag is deprecated as it is "
+                    "an undocumented flag without an obvious purpose. Don't use it."
+                ),
+            )
+        ]
+        warnings.simplefilter("error", DeprecationWarning)
+        with checks.assertRaises(DeprecationWarning):
+            re.compile("[", re.TEMPLATE)
+
+check_error(r"[\x7a-a]", r"bad character range \x-a", 3)
+check_error(rb"[z-\141]", r"bad character range z-\1", 3)
+check_error(r"[\u007a-\x61]", r"bad character range \u-\x", 7)
+
+old_limit = sys.get_int_max_str_digits()
+try:
+    sys.set_int_max_str_digits(640)
+    count = "0" * 640 + "1"
+    check_valid("a{" + count[1:] + "}")
+    check_valid("a{" + count)
+    for source in ("a{" + count + "}", "a{1," + count + "}"):
+        with checks.assertRaises(ValueError) as caught:
+            re.compile(source)
+        assert "value has 641 digits" in str(caught.exception)
+    with checks.assertRaises(re.error if sys.version_info < (3, 12) else ValueError):
+        re.compile("()(?(" + count + ")a)")
+    sys.set_int_max_str_digits(0)
+    check_valid("a{" + count + "}")
+finally:
+    sys.set_int_max_str_digits(old_limit)

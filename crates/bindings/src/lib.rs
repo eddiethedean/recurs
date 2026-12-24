@@ -19,6 +19,7 @@ fn compile(
     data: &[u8],
     binary: bool,
     flags: u32,
+    digit_limit: usize,
 ) -> PyResult<(Vec<Warning>, Option<Diagnostic>)> {
     let points: Vec<u32>;
     let source = if binary {
@@ -33,7 +34,7 @@ fn compile(
             .collect();
         Source::Text(&points)
     };
-    let output = recurs_core::compile(profile(py)?, source, flags);
+    let output = recurs_core::compile_with_digit_limit(profile(py)?, source, flags, digit_limit);
     let warnings = output
         .warnings
         .into_iter()
@@ -43,7 +44,7 @@ fn compile(
         let kind = match e.kind {
             ErrorKind::Syntax => "syntax",
             ErrorKind::Overflow => "overflow",
-            ErrorKind::Flags | ErrorKind::InvalidCodePoint => "value",
+            ErrorKind::DigitLimit | ErrorKind::Flags | ErrorKind::InvalidCodePoint => "value",
             ErrorKind::Recursion => "recursion",
             ErrorKind::Unsupported => "unsupported",
         };

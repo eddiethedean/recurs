@@ -19,7 +19,7 @@ fn err(s: &str) -> CompileError {
 #[test]
 fn literal_units_and_positions() {
     for src in [Source::Text(&[0x1f527, 0xd800]), Source::Bytes(&[255, 0])] {
-        let tree = parser::parse(profile(), src, 0, &mut vec![]).unwrap();
+        let tree = parser::parse(profile(), src, 0, 4300, &mut vec![]).unwrap();
         assert_eq!(tree.root.span, 0..2);
         let p = compile(profile(), src, 0).result.unwrap();
         assert_eq!(
@@ -50,7 +50,7 @@ fn literal_units_and_positions() {
 
 #[test]
 fn alternate_and_repeat_precedence() {
-    let tree = parser::parse(profile(), Source::Bytes(b"ab|c+"), 0, &mut vec![]).unwrap();
+    let tree = parser::parse(profile(), Source::Bytes(b"ab|c+"), 0, 4300, &mut vec![]).unwrap();
     let Kind::Alt(branches) = tree.root.kind else {
         panic!()
     };
@@ -302,4 +302,17 @@ fn legacy_template_flag_is_profile_specific() {
             assert_eq!(output.result.unwrap_err().message, "unknown extension ?t");
         }
     }
+}
+
+#[test]
+fn decimal_limit_and_range_tokens() {
+    let pattern = format!("a{{{}1}}", "0".repeat(4300));
+    assert_eq!(err(&pattern).kind, ErrorKind::DigitLimit);
+    let p = compile_with_digit_limit(profile(), Source::Bytes(pattern.as_bytes()), 0, 0)
+        .result
+        .unwrap();
+    assert_eq!(p.width().min, Exact(1));
+    let e = err(r"[\x7a-a]");
+    assert_eq!(e.message, r"bad character range \x-a");
+    assert_eq!(e.position, Some(3));
 }

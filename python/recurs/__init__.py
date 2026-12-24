@@ -52,8 +52,17 @@ def compile(pattern, flags=0):
     binary = isinstance(pattern, bytes)
     if not binary and not isinstance(pattern, str):
         raise TypeError("first argument must be string or compiled pattern")
+    if sys.version_info < (3, 13) and flags & RegexFlag.TEMPLATE:
+        warnings.warn(
+            "The re.TEMPLATE/re.T flag is deprecated as it is an undocumented "
+            "flag without an obvious purpose. Don't use it.",
+            DeprecationWarning,
+        )
     data = pattern if binary else str.encode(pattern, "utf-32-le", "surrogatepass")
-    notices, failure = _native.compile(data, binary, flags & 0xFFFFFFFF)
+    # CPython parses with the low bits before converting flags to a signed C int.
+    notices, failure = _native.compile(
+        data, binary, flags & 0xFFFFFFFF, sys.get_int_max_str_digits()
+    )
     for message, position, deprecated in notices:
         warnings.warn(
             f"{message} at position {position}",
@@ -72,6 +81,8 @@ def compile(pattern, flags=0):
             "recursion": RecursionError,
             "unsupported": UnsupportedFeature,
         }[kind](message)
+    if not -(1 << 31) <= flags < (1 << 31):
+        raise OverflowError("Python int too large to convert to C int")
     raise UnsupportedFeature("compiled Pattern objects are planned for recurs 0.3")
 
 

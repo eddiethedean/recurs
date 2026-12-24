@@ -87,12 +87,14 @@ struct Parser<'a> {
     warnings: &'a mut Vec<Warning>,
     global: bool,
     depth: usize,
+    digit_limit: usize,
 }
 
 pub(crate) fn parse(
     profile: Profile,
     source: Source<'_>,
     flags: u32,
+    digit_limit: usize,
     warnings: &mut Vec<Warning>,
 ) -> Result<Tree> {
     let (src, bytes) = match source {
@@ -118,6 +120,7 @@ pub(crate) fn parse(
         warnings,
         global: true,
         depth: 0,
+        digit_limit,
     };
     let root = p.expr()?;
     // CPython resolves global flags before trailing tokens and deferred references.
@@ -189,8 +192,7 @@ impl Parser<'_> {
     }
     // Unquoted diagnostics embed the token as written. Bytes use ASCII
     // backslash escapes, while text may include non-scalar Python code points.
-    fn token_error(&self, start: usize, prefix: &str) -> Error {
-        let token = &self.src[start..self.pos];
+    fn token_error(&self, start: usize, prefix: &str, token: &[u32]) -> Error {
         let mut message = prefix.to_owned();
         let mut surrogate = false;
         for &unit in token {
@@ -224,7 +226,7 @@ impl Parser<'_> {
         if let Err(error) = self.check_lookahead() {
             return error;
         }
-        self.token_error(at + 1, "unknown extension ")
+        self.token_error(at + 1, "unknown extension ", &self.src[at + 1..self.pos])
     }
 
     fn node(&self, start: usize, kind: Kind) -> Node {
@@ -334,14 +336,23 @@ impl Parser<'_> {
         }
         Ok(false)
     }
-    fn digits(&mut self) -> Option<u32> {
+    fn check_digits(&self, count: usize) -> Result<()> {
+        let limit = self.digit_limit;
+        if limit != 0 && count > limit {
+            return Err(Error::new(ErrorKind::DigitLimit, format!(
+                "Exceeds the limit ({limit} digits) for integer string conversion: value has {count} digits; use sys.set_int_max_str_digits() to increase the limit"
+            )));
+        }
+        Ok(())
+    }
+    fn digits(&mut self) -> Option<(u32, usize)> {
         let start = self.pos;
         let mut n = 0u32;
         while let Some(d) = self.peek().and_then(|c| c.to_digit(10)) {
             n = n.saturating_mul(10).saturating_add(d);
             self.pos += 1;
         }
-        (self.pos != start).then_some(n)
+        (self.pos != start).then_some((n, self.pos - start))
     }
     fn quantifier(&mut self, c: char, at: usize) -> Result<Option<(u32, Option<u32>)>> {
         let bounds = match c {
@@ -357,15 +368,19 @@ impl Parser<'_> {
                     return Ok(None);
                 }
                 self.check_lookahead()?;
-                let min = lo.unwrap_or(0);
-                if min >= self.profile.repeat_limit()
-                    || hi.is_some_and(|n| n >= self.profile.repeat_limit())
-                {
-                    return Err(Error::new(
-                        ErrorKind::Overflow,
-                        "the repetition number is too large",
-                    ));
-                }
+                // Only convert counts once the closing brace confirms a repeat.
+                let bound = |(value, count)| {
+                    self.check_digits(count)?;
+                    if value >= self.profile.repeat_limit() {
+                        return Err(Error::new(
+                            ErrorKind::Overflow,
+                            "the repetition number is too large",
+                        ));
+                    }
+                    Ok(value)
+                };
+                let min = lo.map(bound).transpose()?.unwrap_or(0);
+                let hi = hi.map(bound).transpose()?;
                 if hi.is_some_and(|n| n < min) {
                     return Err(syntax(at + 1, "min repeat greater than max repeat"));
                 }
@@ -446,7 +461,20 @@ impl Parser<'_> {
                 .all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
             && (legacy || !digits.contains('_'))
         {
-            let num = digits.replace('_', "").parse::<u32>().unwrap_or(u32::MAX);
+            let digits = digits.replace('_', "");
+            if let Err(error) = self.check_digits(digits.len()) {
+                if self.profile.legacy_group_names() {
+                    return Err(syntax(
+                        start,
+                        format!(
+                            "bad character in group name {}",
+                            quote_name(&self.src[start..self.pos - 1], self.bytes)
+                        ),
+                    ));
+                }
+                return Err(error);
+            }
+            let num = digits.parse::<u32>().unwrap_or(u32::MAX);
             if num == 0 {
                 return Err(syntax(start, "bad group number"));
             }
@@ -879,11 +907,26 @@ impl Parser<'_> {
                 items.extend([left, Item::Literal(45)]);
                 break;
             }
+            let right_start = self.pos;
             let right = self.item(at)?;
             self.check_lookahead()?;
             match (left, right) {
                 (Item::Literal(a), Item::Literal(b)) if a <= b => items.push(Item::Range(a, b)),
-                _ => return Err(self.token_error(start, "bad character range ")),
+                _ => {
+                    // CPython reports the tokenizer's endpoints, excluding digits
+                    // consumed later by hex, Unicode and octal escape parsing.
+                    let endpoint = |i: usize| {
+                        let len = if self.src[i] == u32::from('\\') { 2 } else { 1 };
+                        &self.src[i..i + len]
+                    };
+                    let token =
+                        [endpoint(start), &[u32::from('-')], endpoint(right_start)].concat();
+                    return Err(self.token_error(
+                        self.pos - token.len(),
+                        "bad character range ",
+                        &token,
+                    ));
+                }
             }
         }
         Ok(Atom::Set(negative, items))

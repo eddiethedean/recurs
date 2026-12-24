@@ -23,6 +23,7 @@ pub enum ErrorKind {
     Recursion,
     Unsupported,
     InvalidCodePoint,
+    DigitLimit,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -67,11 +68,22 @@ pub struct Compilation {
 
 /// Compile an owned program. Deliver warnings in order before handling the result.
 pub fn compile(profile: Profile, source: Source<'_>, flags: u32) -> Compilation {
+    compile_with_digit_limit(profile, source, flags, 4300)
+}
+
+/// Use the interpreter's decimal conversion limit. Zero disables the limit.
+pub fn compile_with_digit_limit(
+    profile: Profile,
+    source: Source<'_>,
+    flags: u32,
+    digit_limit: usize,
+) -> Compilation {
     let mut warnings = Vec::new();
-    let result = parser::parse(profile, source, flags, &mut warnings).and_then(|mut tree| {
-        let facts = analysis::analyze(&mut tree)?;
-        Ok(compiler::emit(tree, facts))
-    });
+    let result =
+        parser::parse(profile, source, flags, digit_limit, &mut warnings).and_then(|mut tree| {
+            let facts = analysis::analyze(&mut tree)?;
+            Ok(compiler::emit(tree, facts))
+        });
     Compilation { warnings, result }
 }
 

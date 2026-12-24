@@ -238,6 +238,7 @@ mod tests {
             Profile::for_python(3, 14).unwrap(),
             Source::Bytes(s),
             0,
+            4300,
             &mut vec![],
         )
         .unwrap();
