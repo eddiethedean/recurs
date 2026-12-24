@@ -104,7 +104,7 @@ def report(version, sha, out, baseline, *, current=True):
     passed = counts["pass"]
     total = passed + counts["unsupported"] + counts["fail"]
     suite_passed = sum(r["status"] == "pass" for r in wheel.values())
-    summary = f"""### CPython {version} • rers 0.1.0
+    summary = f"""### CPython {version} • recurs 0.1.0
 
 | Suite IDs | Suite passes | Host only | Upstream skips | Package passes | Unsupported | Failed | Gate errors |
 | --- | --- | --- | --- | --- | --- | --- | --- |

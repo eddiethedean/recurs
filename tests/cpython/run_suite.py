@@ -10,7 +10,7 @@ from importlib import metadata
 from fetch import HERE, PINS, fetch
 from report import report
 
-PYTHON_PACKAGE = "rers"
+PYTHON_PACKAGE = "recurs"
 
 
 def run(out=None, *, package=PYTHON_PACKAGE):

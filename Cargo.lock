@@ -102,15 +102,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "rust-re-bindings"
+name = "recurs-bindings"
 version = "0.1.0"
 dependencies = [
  "pyo3",
- "rust-re-core",
+ "recurs-core",
 ]
 
 [[package]]
-name = "rust-re-core"
+name = "recurs-core"
 version = "0.1.0"
 
 [[package]]

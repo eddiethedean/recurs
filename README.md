@@ -1,8 +1,10 @@
-# rers 0.1.0
+# recurs 0.1.0
 
-**Infrastructure preview.** The wheel provides a native Rust module, version profiles and the Python interface needed to collect CPython's regular expression tests. Pattern compilation, matching and replacement raise `rers.UnsupportedFeature`. There is no stdlib matching fallback. Keep using Python's `re` for applications.
+**Infrastructure preview.** The wheel provides a native Rust module, version profiles and the Python interface needed to collect CPython's regular expression tests. Pattern compilation, matching and replacement raise `recurs.UnsupportedFeature`. There is no stdlib matching fallback. Keep using Python's `re` for applications.
 
-The Python distribution and import are both named `rers`. The original 0.1.0 PyPI release is listed under `rust-re` and imports as `rust_re`.
+The Python distribution and import are both named `recurs`. The Rust crate is `recurs-core` (`recurs_core` in Rust code). The internal `recurs-bindings` crate builds the `recurs._native` extension.
+
+The original `v0.1.0` tag predates the rename. It published [rust-re](https://pypi.org/project/rust-re/0.1.0/) (imported as `rust_re`) and [rust-re-core](https://crates.io/crates/rust-re-core/0.1.0). To try the renamed packages from this checkout, follow the build instructions below.
 
 See the [architecture and release plan](design.md) for the path to 1.0.
 
@@ -11,12 +13,12 @@ See the [architecture and release plan](design.md) for the path to 1.0.
 Use stable Rust, Cargo, curl, and a GIL-enabled CPython interpreter from [the version pins](tests/cpython/versions.toml). For example, with CPython 3.14.10 on macOS or Linux, run these commands from the repository root.
 
 ```sh
-cargo test --locked -p rust-re-core
-cargo tree --locked -p rust-re-core
+cargo test --locked -p recurs-core
+cargo tree --locked -p recurs-core
 python3.14 -m venv .venv
 .venv/bin/python -m pip install maturin==1.14.1
 .venv/bin/maturin build --locked --release -i .venv/bin/python
-.venv/bin/python -m pip install --force-reinstall --no-deps target/wheels/rers-0.1.0-cp314-*.whl
+.venv/bin/python -m pip install --force-reinstall --no-deps target/wheels/recurs-0.1.0-cp314-*.whl
 .venv/bin/python tests/cpython/test_harness.py
 .venv/bin/python tests/cpython/run_suite.py
 ```
@@ -49,13 +51,13 @@ Each run writes a Markdown dashboard, raw outcomes, subprocess logs, ownership, 
 
 ## Publishing
 
-The [release workflow](.github/workflows/release.yml) runs on new Git tags matching `v*.*.*`. Set the version in the workspace `Cargo.toml` first. A tag such as `v0.1.0` must match that version exactly. Only tag a reviewed commit intended for public distribution.
+The [release workflow](.github/workflows/release.yml) runs on new Git tags matching `v*.*.*`. Set the version in the workspace `Cargo.toml` first. A new tag such as `v0.1.1` must match that version exactly. Only tag a reviewed commit intended for public distribution.
 
 For a Python-only publication, run the Release workflow manually from `main` and enter the workspace version. It builds and tests the same Python distributions and skips the crates.io upload.
 
 After `v0.1.0`, CI requires a previous release baseline. A tag qualifies only when GitHub Actions shows a successful Release push run for that tag and commit with successful `crates` and `pypi` jobs. CI stops if it cannot verify a qualifying release. Patch releases compare against the highest earlier patch on the same line. New minor releases use the highest patch of the preceding minor, and new major releases use the latest release of the preceding major.
 
-The workflow verifies the Rust package and Python source build, runs compatibility CI, and checks the five tested Linux x86-64 wheels and source archive. It publishes `rust-re-core` to crates.io with the GitHub secret `CARGO_REGISTRY_TOKEN` and `rers` to PyPI with `PYPI_API_TOKEN`. The PyO3 bindings are internal. Use a source install with Rust on platforms without wheels.
+The workflow verifies the Rust package and Python source build, runs compatibility CI, and checks the five tested Linux x86-64 wheels and source archive. It publishes `recurs-core` to crates.io with the GitHub secret `CARGO_REGISTRY_TOKEN` and `recurs` to PyPI with `PYPI_API_TOKEN`. The PyO3 bindings are internal. Use a source install with Rust on platforms without wheels.
 
 ## License
 

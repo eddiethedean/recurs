@@ -20,7 +20,7 @@ class Routing:
 
     def __init__(self, target=None, *, isolated=False):
         self.isolated = isolated
-        self.package = getattr(target, "__name__", "rers")
+        self.package = getattr(target, "__name__", "recurs")
         # Public operations can also be re-exported from another module.
         self.entry_points = (
             {

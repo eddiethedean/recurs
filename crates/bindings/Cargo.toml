@@ -1,8 +1,10 @@
 [package]
-name = "rust-re-bindings"
+name = "recurs-bindings"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Internal PyO3 bindings for recurs-core"
 publish = false
 
 [lib]
@@ -10,5 +12,5 @@ name = "_native"
 crate-type = ["cdylib"]
 
 [dependencies]
-rust-re-core = { path = "../core" }
+recurs-core = { path = "../core" }
 pyo3 = "0.29"
