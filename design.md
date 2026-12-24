@@ -1,6 +1,6 @@
 # recurs design — A Python-compatible regex engine written in Rust
 
-**Status** — [0.1.0 infrastructure preview](README.md). The workspace, wheels and compatibility harness are implemented. The examples below define expected behavior for the planned engine and run against CPython today.
+**Status** — [0.2.0 parser and compiler preview](README.md). The Rust core compiles patterns and the wheel exposes diagnostics. Execution begins in 0.3. The examples below define expected behavior for the planned engine and run against CPython today.
 
 ## 1. What callers can expect
 
@@ -426,7 +426,8 @@ Use identical interpreter pins and runner settings. Block newly failing or unsup
 | Milestone | Required result |
 | --- | --- |
 | 0.1 | Build and import the wheel on all five runtimes. Run the standalone Rust tests. Establish a reviewed baseline for each official suite. Verify detection of a deliberate package failure, a hidden child failure and incorrect host-only attribution. Assign each incomplete case a target milestone. |
-| 0.2–0.8 | Pass each milestone's fixtures and close its assigned cases before tagging the release. |
+| 0.2 | Pass the [compiler fixtures and release checks](#phase-02-parser-and-compiler) and all five assigned diagnostic tests on every pin. |
+| 0.3–0.8 | Pass each milestone's fixtures and close its assigned cases before tagging the release. |
 | 0.9 | Complete public API, private compiler and robustness checks. Publish any remaining failing test IDs and their causes as blockers for 1.0. |
 | **1.0 and later** | **Pass the full official CPython `test_re` suite on 3.11–3.15** with both the baseline Rust VM and the default optimized wheels. Pass the supplemental tests and meet the performance and memory budgets. |
 
@@ -488,7 +489,7 @@ Each milestone uses a major and minor number. Its first release adds patch numbe
 | Milestone | First release | Scope | Exit condition |
 | --- | --- | --- | --- |
 | 0.1 | `0.1.0` | **Workspace, CI and CPython harness.** Set up the standalone Rust core, PyO3 bindings, maturin, five-version CI matrix, pinned official suites, adapter and dashboard. | Core tests and dependency checks pass without Python. Installed wheels import outside the checkout. Classify all host test IDs, verify package and subprocess failure detection, and publish separate suite and package baselines. |
-| 0.2 | `0.2.0` | **Parser and compiler.** Tokenize and parse text and bytes with scoped flags and version rules. Analyze widths, nullability and prefixes. Lower the intermediate representation to instructions with counters, source spans and debug metadata. | Verify syntax trees, group numbering, warning locations, errors, jump targets, overflow and fixed-width lookbehind. Compile large counted repeats without expanding every iteration. |
+| 0.2 | `0.2.0` | **[Parser and compiler](#phase-02-parser-and-compiler).** Compile text and bytes to an immutable Rust program. Surface compile diagnostics through the wheel. | Verify syntax, analysis and instruction targets independently. Bound the cost of counted repeats and pass the five assigned CPython tests on every pin. |
 | 0.3 | `0.3.0` | **Basic VM and literals.** Implement the matcher contract, VM, interrupt adapter, subject readers and minimal pattern and match objects. | Literal searches, anchored matches and full matches pass on text and bytes. Inject an interrupt and verify propagation. Record initial timing and memory baselines. |
 | 0.4 | `0.4.0` | **Branches, repeats and captures.** Add classes, ordered alternation, greedy and lazy repeats, capture logs and rollback. | Pass the opening example, alternative retry, nested capture, unmatched group and zero-progress repeat fixtures. |
 | 0.5 | `0.5.0` | **Advanced syntax.** Implement nested assertions, backreferences, conditionals, atomic groups and possessive repeats. | Verify assertion commitment, outer rollback and atomic boundaries using the section 6 examples and targeted official tests. |
@@ -499,3 +500,57 @@ Each milestone uses a major and minor number. Its first release adds patch numbe
 | 1.0 | `1.0.0` | **Full compatibility and optimization.** Close all remaining test gaps. Register literal and prefix scans in the planner, enable only qualifying optimizations and publish results and limitations. | Pass the full official CPython `re` suite on 3.11–3.15 in both execution modes and meet every [release criterion](#7-verification-and-release-gates). |
 
 Consider `findall_many` and `sub_many` only when profiling shows that crossing the Python boundary dominates the workload.
+
+### Phase 0.2 (parser and compiler)
+
+**Deliverable.** The standalone Rust core can compile a pattern without a subject or a matcher. The five official tests assigned to 0.2 all use invalid patterns. Require successful compilation in Rust as a separate release check so an implementation that rejects every pattern cannot pass.
+
+The wheel routes `recurs.compile` through the same pipeline. It emits warnings and raises the appropriate Python exception on failure. After successful Rust compilation, the 0.2 wheel raises `UnsupportedFeature` until 0.3 introduces the Python `Pattern` object and literal execution. Keep matching, iteration and replacement explicitly unsupported. Never invoke stdlib `re` to validate a pattern.
+
+#### Implementation order
+
+Use the [proposed module boundaries](#5-proposed-repository-layout). Test each stage independently before connecting it to the next.
+
+1. **Core interface (`lib.rs`, `profile.rs`).** Accept a `Profile`, requested flags and either borrowed code points (`&[u32]`) or bytes (`&[u8]`). Return ordered warnings alongside an owned, opaque `Program` or a typed error. Preserve warnings even when a later token fails. Keep syntax differences such as `\z` support and numeric limits in the profile.
+2. **Syntax tree (`parser.rs`).** Tokenize in context for sets, escapes, comments and verbose scopes. Record half-open source spans in code points or bytes and effective flags on each node. Restore outer flags on group exit. Number captures at opening parentheses, record names and distinguish open, closed and unresolved references. Validate numeric conditionals after all groups are known. Bound nesting and test both sides of the limit.
+3. **Analyzed tree (`analysis.rs`).** Compute width bounds, nullability and a guaranteed literal prefix bottom up. Add widths for sequences, take the smallest minimum and largest maximum across branches and multiply by repeat bounds with checked arithmetic. Distinguish unbounded repetition from arithmetic overflow. Assertions consume zero units in the enclosing pattern. Validate lookbehind against its body's width, including references to previously closed groups. Keep only prefixes shared by every branch and stop at uncertain or case-dependent input.
+4. **Program (`compiler.rs`).** Lower the analyzed tree to the [VM instruction families](#backtracking-virtual-machine). Resolve branch, jump, repeat and assertion targets. Retain source spans, effective flags, capture metadata and repeat modes for later debugging. Store bounds and counter slots in the program, leaving live counters to the VM. Feed analyzed fixtures directly to the emitter and verify that every target is an instruction boundary and every slot is valid.
+5. **Python diagnostics (bindings and `recurs.compile`).** Retain the original Python source object. Map syntax errors to `error` on 3.11–3.12 and `PatternError` with the `error` alias from 3.13. Preserve distinct flag, overflow and recursion errors. Compare [exception fields and warnings](#errors-and-warnings) against each host, including absent positions. A warning promoted to an exception must take precedence over a later syntax error.
+
+Parse and lower branches, captures, assertions, backreferences, conditionals, atomic groups and greedy, lazy and possessive repeats now. Execution follows in 0.3–0.5. Defer Unicode name lookup and full character tables to 0.6 and exact `DEBUG` formatting to 0.9. Report valid constructs that need unavailable data as `UnsupportedFeature`.
+
+#### Width limits
+
+Check each repeat count against the profile's repeat limit during parsing. During analysis, keep exact finite bounds through `u64::MAX`. If checked addition or multiplication overflows, mark that bound as finite but too large to represent. Keep this state distinct from an unbounded maximum. A zero repeat count still gives width zero. Never wrap a bound, infer fixed width from two overflow markers or reject an ordinary pattern solely because its total width exceeds `u64`.
+
+For lookbehind, check the minimum first. If it exceeds the profile's lookbehind limit (2³² − 1 on these pins), including a finite overflow, report `looks too much behind`. Otherwise require an equal, finite maximum or report `look-behind requires fixed-width pattern`. Both diagnostics omit the source position.
+
+#### Standalone Rust fixtures
+
+| Pattern or input | Required observation |
+| --- | --- |
+| Code points `[0x1F527, 0xD800]` and bytes `[0xFF, 0x00]` | Both compile to two literal units with source span `[0, 2)`. Preserve the lone surrogate, non-UTF-8 byte and NUL. |
+| `ab\|c+` | The root alternation has two branches in source order. The repeat applies only to `c` and spans `[3, 5)`. |
+| `(?P<key>BUG\|BUS)-([0-9]{2,4})` | Capture 1 is named `key`, capture 2 is unnamed. Width is 6–8, the pattern cannot match empty input and the common prefix is `BU`. Both branches rejoin before the hyphen. |
+| `(?x:[ a]\#(?-x: ))z` and `(?i:a)b` | Keep the space inside the set, escaped hash and literal space in the inner scope. Only `a` is case insensitive in the second pattern. Its exact prefix is empty. |
+| `a(?i)b`, text with `LOCALE`, bytes with `UNICODE` | Misplaced global flags give a syntax error at position 1. Return a typed flag conflict for each incompatible source and flag combination. |
+| `(?:ab\|)*` and `a{0}b` | The first has minimum zero, unbounded maximum and no required prefix. The second has width one and cannot match empty input. |
+| `(?P<id>ab)(?<=\1)c` and `(?<=a\|bc)c` | Emit a two-unit lookbehind and total width three for the first. Reject unequal branch widths in the second. Reject references to groups defined inside the same lookbehind. |
+| `(?(1)a\|b)(c)` and `\1(c)` | Resolve the forward numeric condition to capture 1. Reject the forward backreference at position 1. |
+| `(?>a\|ab)c`, `a+?` and `a++` | Preserve branch order, atomic boundaries and distinct lazy and possessive control flow. |
+| `a{2}` and `a{4294967294}` | Same instruction count and counter slots. Neither instruction storage nor prefix materialization may scale with the repeat count. Return a repeat-count overflow diagnostic for `a{4294967295}`. |
+| `(?:a{65536}){65536}` | Represent width 2³² without wrapping. Inside `(?<=…)` report `looks too much behind` with no source position. |
+| `((a{4194304}){4194304}){4194304}` | Compile successfully with both bounds marked as finite overflow (2⁶⁶). Inside `(?<=…)` report `looks too much behind`. |
+| `[a&&b]` | Return a program and one set intersection warning at position 2. |
+
+#### Wheel checks and release evidence
+
+The [suite runner](tests/cpython/run_suite.py) runs the [compiler fixture](tests/cpython/compile_checks.py) on each [pinned interpreter](tests/cpython/versions.toml) with stdlib `re`, then against the installed 0.2 wheel. The trailing `(` in `\z(` lets us verify that 3.14 and later accept the anchor and continue parsing. For valid patterns, the host returns a pattern and the preview wheel raises `UnsupportedFeature` after delivering any warnings.
+
+The fixture covers code point and byte positions, multiline errors, flag conflicts, repeat overflow, lookbehind diagnostics without source positions and the 2⁶⁶ width case. It checks warning location and promotion to an exception for both `[a&&b]` and `[a&&b](`.
+
+Before tagging `0.2.0`, run the [build and test procedure](CONTRIBUTING.md#build-and-test) with the candidate wheel. Require all of the following.
+
+- Pass the standalone fixtures under `cargo test --locked -p recurs-core` and retain the [dependency checks](#architecture-checks).
+- In every full suite report, require a package pass for each [0.2 target](tests/cpython/coverage.toml) under `ReTests` — `test_character_set_errors`, `test_error`, `test_misc_errors`, `test_multiple_repeat` and `test_nothing_to_repeat`. The [reporter](tests/cpython/report.py) enforces these passes independently of the regression comparison.
+- Compare against the latest qualifying 0.1.x release under the [regression rules](#development-and-release-criteria). Record verified gains in [the reviewed baseline](tests/cpython/baseline.json). Publish all five reports and disclose remaining unsupported operations in the preview README.
