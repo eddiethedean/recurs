@@ -549,7 +549,7 @@ The [suite runner](tests/cpython/run_suite.py) runs the [compiler fixture](tests
 
 The fixture covers code point and byte positions, multiline errors, flag conflicts, repeat overflow, lookbehind diagnostics without source positions and the 2⁶⁶ width case. It checks warning location and promotion to an exception for both `[a&&b]` and `[a&&b](`.
 
-Before tagging `0.2.0`, run the [build and test procedure](README.md#build-and-test) with the candidate wheel. Require all of the following.
+Before tagging `0.2.0`, run the [build and test procedure](CONTRIBUTING.md#build-and-test) with the candidate wheel. Require all of the following.
 
 - Pass the standalone fixtures under `cargo test --locked -p recurs-core` and retain the [dependency checks](#architecture-checks).
 - In every full suite report, require a package pass for each [0.2 target](tests/cpython/coverage.toml) under `ReTests` — `test_character_set_errors`, `test_error`, `test_misc_errors`, `test_multiple_repeat` and `test_nothing_to_repeat`. The [reporter](tests/cpython/report.py) enforces these passes independently of the regression comparison.

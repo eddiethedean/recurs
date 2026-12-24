@@ -5,4 +5,4 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Interpreter-independent core for recurs (0.2 parser and compiler preview)"
-readme = "../../README.md"
+readme = "README.md"
