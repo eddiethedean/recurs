@@ -53,7 +53,7 @@ Each run writes a Markdown dashboard, raw outcomes, subprocess logs, ownership, 
 
 The [release workflow](.github/workflows/release.yml) runs on new Git tags matching `v*.*.*`. Set the version in the workspace `Cargo.toml` first. A new tag such as `v0.1.1` must match that version exactly. Only tag a reviewed commit intended for public distribution.
 
-For a Python-only publication, run the Release workflow manually from `main` and enter the workspace version. It builds and tests the same Python distributions and skips the crates.io upload.
+To publish manually, run the Release workflow from `main` and enter the workspace version. Enable `publish-crate` to publish `recurs-core` to crates.io before uploading the Python distributions to PyPI.
 
 After `v0.1.0`, CI requires a previous release baseline. A tag qualifies only when GitHub Actions shows a successful Release push run for that tag and commit with successful `crates` and `pypi` jobs. CI stops if it cannot verify a qualifying release. Patch releases compare against the highest earlier patch on the same line. New minor releases use the highest patch of the preceding minor, and new major releases use the latest release of the preceding major.
 
