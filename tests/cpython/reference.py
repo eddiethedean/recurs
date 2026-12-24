@@ -5,6 +5,7 @@ import platform
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 from fetch import HERE, PINS
@@ -130,8 +131,10 @@ def migrate_reference(root, version, out):
     if old["commit"] == PINS[version] and version in history:
         return baseline
     ref = out / "reference"
+    package = tomllib.loads((root / "pyproject.toml").read_text())["project"]["name"]
     subprocess.run(
-        [root / "venv/bin/python", HERE / "reference.py", "run", ref], check=True
+        [root / "venv/bin/python", HERE / "reference.py", "run", ref, package],
+        check=True,
     )
     host, wheel = [
         json.loads((ref / f"{mode}.json").read_text()) for mode in ("host", "wheel")
@@ -183,4 +186,4 @@ if __name__ == "__main__":
     elif sys.argv[1] == "run":
         from run_suite import run
 
-        run(Path(sys.argv[2]))
+        run(Path(sys.argv[2]), package=sys.argv[3])

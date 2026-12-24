@@ -5,6 +5,10 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      upload-release-wheels:
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -81,7 +85,7 @@ jobs:
           if [[ -d target/reference ]]; then args+=(target/reference); fi
           python tests/cpython/run_suite.py "${args[@]}"
       - uses: actions/upload-artifact@v4
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' || inputs.upload-release-wheels
         with:
           name: release-wheel-${{ matrix.python }}
           path: target/wheels/*.whl
@@ -94,7 +98,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rust-re-${{ matrix.python }}
+          name: rers-${{ matrix.python }}
           path: |
             target/wheels/
             target/reports/

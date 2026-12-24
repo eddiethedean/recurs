@@ -7,7 +7,7 @@ import re
 import sys
 import unicodedata
 import unittest
-from importlib import metadata
+from importlib import import_module, metadata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -20,6 +20,7 @@ class Routing:
 
     def __init__(self, target=None, *, isolated=False):
         self.isolated = isolated
+        self.package = getattr(target, "__name__", "rers")
         # Public operations can also be re-exported from another module.
         self.entry_points = (
             {
@@ -48,7 +49,7 @@ class Routing:
             return
         if caller is None:
             return
-        if module.split(".")[0] == "rust_re":
+        if module.split(".")[0] == self.package:
             self.calls.add(name)
             return
         if module.split(".")[0] == "re" and name in {
@@ -74,7 +75,8 @@ class Routing:
             while caller is not None:
                 if (
                     caller.f_code in self.entry_points
-                    or caller.f_globals.get("__name__", "").split(".")[0] == "rust_re"
+                    or caller.f_globals.get("__name__", "").split(".")[0]
+                    == self.package
                 ):
                     self.fallbacks.add(name)
                     break
@@ -184,7 +186,7 @@ class Results(unittest.TestResult):
         self.record(test, err)
 
 
-def main(root, mode, output):
+def main(root, mode, output, package):
     sys.path.insert(0, str(root))
     spec = importlib.util.find_spec("test.test_re")
     if Path(spec.origin).resolve() != root / "test/test_re.py":
@@ -193,12 +195,14 @@ def main(root, mode, output):
     sys.modules[spec.name] = suite
     target = re
     if mode == "wheel":
-        import rust_re as target
+        # Historical wheels can still use the original distribution and import.
+        module = package.replace("-", "_")
+        target = import_module(module)
 
-        dist = metadata.distribution("rust-re")
+        dist = metadata.distribution(package)
         if (
             Path(target.__file__).resolve()
-            != dist.locate_file("rust_re/__init__.py").resolve()
+            != dist.locate_file(f"{module}/__init__.py").resolve()
             or target.__version__ != dist.version
             or target._native.unicode_version != unicodedata.unidata_version
         ):
@@ -210,13 +214,13 @@ def main(root, mode, output):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == "re":
-                        alias.name, alias.asname = "rust_re", alias.asname or "re"
+                        alias.name, alias.asname = module, alias.asname or "re"
             elif (
                 isinstance(node, ast.ImportFrom)
                 and node.module == "re"
                 and all(not alias.name.startswith("_") for alias in node.names)
             ):
-                node.module = "rust_re"
+                node.module = module
         exec(compile(tree, spec.origin, "exec"), vars(suite))  # noqa: S102 - pinned CPython suite
     else:
         spec.loader.exec_module(suite)
@@ -235,7 +239,7 @@ def main(root, mode, output):
     if mode == "wheel" and not any(
         row["status"] == "unsupported" for row in results.cases.values()
     ):
-        raise RuntimeError("Expected 0.1 preview calls did not reach rust_re")
+        raise RuntimeError(f"Expected 0.1 preview calls did not reach {package}")
     if mode == "wheel":
         probe_operations(target)
         # Exercise the actual redirect and result collector with a known fault.
@@ -251,4 +255,4 @@ def main(root, mode, output):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))
+    main(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), sys.argv[4])

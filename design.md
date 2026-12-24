@@ -1,4 +1,4 @@
-# rust_re design — A Python-compatible regex engine written in Rust
+# rers design — A Python-compatible regex engine written in Rust
 
 **Status** — [0.1.0 infrastructure preview](README.md). The workspace, wheels and compatibility harness are implemented. The examples below define expected behavior for the planned engine and run against CPython today.
 
@@ -7,7 +7,7 @@
 The migration target is a one-line import change. The same code must work with either import on the same interpreter.
 
 ```python
-import re  # Change to "import rust_re as re" to use the package.
+import re  # Change to "import rers as re" to use the package.
 
 ticket = re.compile(r"BUG-[0-9]+")
 match = ticket.search("🔧 BUG-42")
@@ -22,7 +22,7 @@ assert match.re is ticket
 
 ### Proposed support matrix
 
-**CPython's official `Lib/test/test_re.py` is the primary compatibility suite for `rust_re`.** Run it on GIL-enabled CPython 3.11, 3.12, 3.13, 3.14 and 3.15. Each interpreter defines its own expected behavior. Track regressions through the 0.x milestones. **Release 1.0.0 requires the full official suite to pass on all five versions** under the [release criteria](#7-verification-and-release-gates).
+**CPython's official `Lib/test/test_re.py` is the primary compatibility suite for `rers`.** Run it on GIL-enabled CPython 3.11, 3.12, 3.13, 3.14 and 3.15. Each interpreter defines its own expected behavior. Track regressions through the 0.x milestones. **Release 1.0.0 requires the full official suite to pass on all five versions** under the [release criteria](#7-verification-and-release-gates).
 
 | Runtime | Behavior to preserve |
 | --- | --- |
@@ -146,7 +146,7 @@ If profiles show repeated backtracking dominates regular patterns, evaluate a pr
 
 ### Private compiler compatibility
 
-By milestone 0.9, expose `rust_re._compiler` both as a package attribute and as an importable submodule. Keep this interface private and separate from the public exports. The bindings expose the following Rust implementations even when optimizations are disabled.
+By milestone 0.9, expose `rers._compiler` both as a package attribute and as an importable submodule. Keep this interface private and separate from the public exports. The bindings expose the following Rust implementations even when optimizations are disabled.
 
 | Interface | Owner and behavior | Acceptance check |
 | --- | --- | --- |
@@ -229,7 +229,7 @@ Use a Cargo workspace to enforce the [component boundaries](#component-boundarie
 ```text
 .
 ├── Cargo.toml                 # Workspace and shared build settings
-├── pyproject.toml             # maturin, module-name = "rust_re._native"
+├── pyproject.toml             # maturin, module-name = "rers._native"
 ├── tools/unicode/             # Pinned UCD manifest and deterministic generator
 ├── crates/
 │   ├── core/src/
@@ -259,14 +259,14 @@ Use a Cargo workspace to enforce the [component boundaries](#component-boundarie
 │       ├── objects.rs         # Pattern, Match and iterator types
 │       ├── scanner.rs         # Scanner and Pattern.scanner adapters
 │       └── callbacks.rs       # Python replacement calls and result assembly
-├── python/rust_re/
+├── python/rers/
 │   ├── __init__.py            # Public exports and version-specific aliases
 │   ├── _compiler.py           # Re-export Rust compiler helpers and limits
 │   └── __init__.pyi           # Type stubs
 ├── tests/
 │   ├── cpython/
 │   │   ├── versions.toml      # CPython patch versions and source revisions
-│   │   ├── run_suite.py       # Run official test_re against re or rust_re
+│   │   ├── run_suite.py       # Run official test_re against re or rers
 │   │   ├── subprocess_checks.py # Child exit checks and failure probes
 │   │   ├── coverage.toml      # Test ownership by pinned revision and ID
 │   │   ├── report.py          # Per-version results and regression dashboard
@@ -279,7 +279,7 @@ Use a Cargo workspace to enforce the [component boundaries](#component-boundarie
 
 ## 6. Executable compatibility examples
 
-These examples supplement the official suite. Run this block once with the standard library and again with `import rust_re as re` when the package exists.
+These examples supplement the official suite. Run this block once with the standard library and again with `import rers as re` when the package exists.
 
 ```python
 import re
@@ -388,12 +388,12 @@ Starting with milestone 0.1, run one required CI job per supported minor version
 
 1. **Pin the inputs.** Record the interpreter's exact patch version and matching CPython release commit in `tests/cpython/versions.toml`. Load `Lib/test` from that commit, including `test.support` and `test.re_tests`, even when the interpreter distribution omits the test package. Expose only the pinned `test` package to the runner so the rest of the standard library comes from the installed interpreter. Verify the loaded source paths.
 2. **Establish a baseline.** Run the unmodified `test.test_re` with `unittest` against stdlib `re`. Capture test IDs, outcomes and skip reasons. Fail the job if the suite is missing, collects no tests or fails on the reference interpreter.
-3. **Exercise the installed wheel.** In a fresh process outside the source tree, redirect the suite's `import re` and public `from re import …` bindings to `rust_re` before executing the test module. Preserve assertions, fixtures, source locations and test IDs. Leave `sys.modules["re"]` and test helpers bound to stdlib `re`. Check the wheel path, verify redirected bindings and trace an actual test call into the package.
+3. **Exercise the installed wheel.** In a fresh process outside the source tree, redirect the suite's `import re` and public `from re import …` bindings to `rers` before executing the test module. Preserve assertions, fixtures, source locations and test IDs. Leave `sys.modules["re"]` and test helpers bound to stdlib `re`. Check the wheel path, verify redirected bindings and trace an actual test call into the package.
 4. **Compare by test ID.** Pair each result with its stdlib baseline on the same runner and preserve upstream platform and resource skips with reasons. Reject missing IDs, unexpected skips, collection errors, crashes, timeouts and accidental use of the host engine at every milestone. Apply the version-specific criteria below to package failures.
 
 ### Suite adapter requirements
 
-- **Collection.** Audit imports and module-level decorators on every pin. The suite imports `Scanner` directly even though `re.__all__` omits it. Bind it explicitly to `rust_re.Scanner`. Provide the types needed at import time, including `Pattern`. During development, unfinished operations raise a recognizable unsupported-feature error when called. Keep those tests in the results and remove all placeholders by milestone 0.9.
+- **Collection.** Audit imports and module-level decorators on every pin. The suite imports `Scanner` directly even though `re.__all__` omits it. Bind it explicitly to `rers.Scanner`. Provide the types needed at import time, including `Pattern`. During development, unfinished operations raise a recognizable unsupported-feature error when called. Keep those tests in the results and remove all placeholders by milestone 0.9.
 - **Scanner behavior.** Implement `Pattern.scanner(string, pos, endpos)` over the Rust cursor, including its `pattern` attribute and sequential `match` and `search` methods. Build `Scanner.scan` on top, preserving rule order, action callbacks, ignored tokens and the unmatched remainder. Test both direct imports and the suite's mixed keyword-argument cases.
 - **Private imports.** Inventory dependencies such as `re._constants.MAXGROUPS`, `re._compile` and `_sre` per revision. Allow reference constants and import-only checks in the runner. Resolve `re._compiler` through the [package's Rust implementations](#private-compiler-compatibility). Never supply missing package attributes from stdlib. For mixed tests, retain the public assertions and verify that pickling reconstructs a package pattern.
 - **Debug output.** The official `DebugTests` compare exact opcode names, offsets and formatting. Generate this display from the Rust compiler's intermediate representation using a version-specific formatter. Keep the execution bytecode independent. Require exact output on repeated calls and verify that debug compilation bypasses caches.

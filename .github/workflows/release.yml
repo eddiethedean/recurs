@@ -2,6 +2,12 @@ name: Release
 on:
   push:
     tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Workspace version to publish to PyPI'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -13,7 +19,9 @@ concurrency:
 
 jobs:
   prepare:
-    if: github.event.created && !github.event.deleted
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -22,17 +30,31 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.14'
-      - name: Check the release tag against the workspace
+      - name: Check the requested version against the workspace
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
           python - <<'PY'
           import os, re, tomllib
           with open("Cargo.toml", "rb") as manifest:
               version = tomllib.load(manifest)["workspace"]["package"]["version"]
-          tag = os.environ["GITHUB_REF_NAME"]
-          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or tag != f"v{version}":
-              raise SystemExit(f"Expected v{version}, got {tag}")
+          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+              if os.environ["GITHUB_REF"] != "refs/heads/main":
+                  raise SystemExit("Run Python-only releases from main")
+              requested = os.environ["REQUESTED_VERSION"]
+          else:
+              tag = os.environ["GITHUB_REF_NAME"]
+              if not tag.startswith("v"):
+                  raise SystemExit(f"Expected v{version}, got {tag}")
+              requested = tag[1:]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", requested) or requested != version:
+              raise SystemExit(f"Expected version {version}, got {requested}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"version={version}", file=output)
           PY
       - name: Verify crates.io packaging
+        if: github.event_name == 'push'
         run: cargo publish --locked --dry-run -p rust-re-core
       - name: Verify the Python source distribution builds
         run: |
@@ -47,6 +69,8 @@ jobs:
   test:
     needs: prepare
     uses: ./.github/workflows/ci.yml
+    with:
+      upload-release-wheels: true
 
   validate:
     needs: [prepare, test]
@@ -64,24 +88,28 @@ jobs:
           merge-multiple: true
           path: dist
       - name: Validate every distribution before publishing
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           python -m pip install twine
-          version="${GITHUB_REF_NAME#v}"
-          test -f "dist/rust_re-$version.tar.gz"
+          test -f "dist/rers-$RELEASE_VERSION.tar.gz"
           for abi in cp311 cp312 cp313 cp314 cp315; do
-            test -f "dist/rust_re-$version-$abi-$abi-"*.whl
+            test -f "dist/rers-$RELEASE_VERSION-$abi-$abi-"*.whl
           done
           test "$(find dist -type f | wc -l)" -eq 6
           python -m twine check --strict dist/*
-      - name: Require both publishing credentials
+      - name: Require publishing credentials
         env:
           HAS_PYPI: ${{ secrets.PYPI_API_TOKEN != '' }}
           HAS_CARGO: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
         run: |
           test "$HAS_PYPI" = true || { echo 'Missing PYPI_API_TOKEN'; exit 1; }
-          test "$HAS_CARGO" = true || { echo 'Missing CARGO_REGISTRY_TOKEN'; exit 1; }
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$HAS_CARGO" = true || { echo 'Missing CARGO_REGISTRY_TOKEN'; exit 1; }
+          fi
 
   crates:
+    if: github.event_name == 'push'
     needs: validate
     runs-on: ubuntu-24.04
     steps:
@@ -94,7 +122,11 @@ jobs:
         run: cargo publish --locked -p rust-re-core
 
   pypi:
-    needs: crates
+    needs: [validate, crates]
+    if: >-
+      ${{ !cancelled() && needs.validate.result == 'success' &&
+          (needs.crates.result == 'success' ||
+           (github.event_name == 'workflow_dispatch' && needs.crates.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/setup-python@v6

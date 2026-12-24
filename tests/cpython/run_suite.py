@@ -10,19 +10,22 @@ from importlib import metadata
 from fetch import HERE, PINS, fetch
 from report import report
 
+PYTHON_PACKAGE = "rers"
 
-def run(out=None):
+
+def run(out=None, *, package=PYTHON_PACKAGE):
     version = platform.python_version()
     source = fetch(version)
     out = out or HERE.parents[1] / "target" / "reports" / version
     out.mkdir(parents=True, exist_ok=True)
+    dist = metadata.distribution(package)
     info = {
         "python": version,
         "platform": platform.platform(),
         "commit": PINS[version],
         "rustc": subprocess.check_output(["rustc", "-V"], text=True).strip(),
-        "package": metadata.version("rust-re"),
-        "wheel": metadata.distribution("rust-re").read_text("WHEEL"),
+        "package": dist.version,
+        "wheel": dist.read_text("WHEEL"),
     }
     (out / "environment.json").write_text(json.dumps(info, indent=2))
     for mode in ["host", "wheel"]:
@@ -38,6 +41,7 @@ def run(out=None):
                     source,
                     mode,
                     out / f"{mode}.json",
+                    package,
                 ],
                 cwd=cwd,
                 stderr=log,

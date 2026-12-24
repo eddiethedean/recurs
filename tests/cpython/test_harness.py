@@ -78,7 +78,7 @@ class Checks(unittest.TestCase):
                 return compiled.fullmatch(subject)
             return re.fullmatch(pattern, subject, flags)
 
-        package = {"__name__": "rust_re", "helper": helper}
+        package = {"__name__": "rers", "helper": helper}
         exec(  # noqa: S102 - fixed package fixture with a separate helper module
             "def fullmatch(pattern, subject, flags=0):\n"
             "    if flags or isinstance(pattern, bytes):\n"

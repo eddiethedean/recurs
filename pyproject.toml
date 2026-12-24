@@ -3,7 +3,7 @@ requires = ["maturin==1.14.1"]
 build-backend = "maturin"
 
 [project]
-name = "rust-re"
+name = "rers"
 dynamic = ["version"]
 requires-python = ">=3.11,<3.16"
 description = "Rust regex engine development preview (test infrastructure only)"
@@ -17,4 +17,4 @@ Repository = "https://github.com/eddiethedean/re-rs"
 [tool.maturin]
 manifest-path = "crates/bindings/Cargo.toml"
 python-source = "python"
-module-name = "rust_re._native"
+module-name = "rers._native"

@@ -11,7 +11,7 @@ class UnsupportedFeature(NotImplementedError):
 
 
 def _pending(*args, **kwargs):
-    raise UnsupportedFeature("rust_re 0.1 does not implement matching")
+    raise UnsupportedFeature("rers 0.1 does not implement matching")
 
 
 class Pattern:
