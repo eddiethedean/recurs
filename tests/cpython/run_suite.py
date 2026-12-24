@@ -11,10 +11,10 @@ from fetch import HERE, PINS, fetch
 from report import report
 
 
-def run():
+def run(out=None):
     version = platform.python_version()
     source = fetch(version)
-    out = HERE.parents[1] / "target" / "reports" / version
+    out = out or HERE.parents[1] / "target" / "reports" / version
     out.mkdir(parents=True, exist_ok=True)
     info = {
         "python": version,
@@ -51,4 +51,10 @@ if __name__ == "__main__":
     version, out = run()
     report(version, PINS[version], out, HERE / "baseline.json")
     if len(sys.argv) > 1:
-        report(version, PINS[version], out, sys.argv[1], current=False)
+        from pathlib import Path
+
+        from reference import migrate_reference
+
+        path = Path(sys.argv[1]).resolve()
+        baseline = migrate_reference(path, version, out) if path.is_dir() else path
+        report(version, PINS[version], out, baseline, current=False)

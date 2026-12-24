@@ -10,25 +10,33 @@ OWNERS = tomllib.loads((HERE / "coverage.toml").read_text())
 TARGETS = OWNERS.pop("targets")
 
 
-def owner(key):
+def owner(key, groups_by_kind=OWNERS):
     short = key.removeprefix("test.test_re.")
-    groups = [kind for kind, ids in OWNERS.items() if short in ids]
+    groups = [kind for kind, ids in groups_by_kind.items() if short in ids]
     if len(groups) != 1:
         raise ValueError(f"Review ownership for {key}")
     return groups[0]
 
 
-def compare(host, wheel, previous):
+def compare(host, wheel, previous, *, ownership=None, reasons=None):
     if not host or host.keys() != wheel.keys() or host.keys() != previous.keys():
         raise RuntimeError("Missing or unreviewed test IDs")
     counts = Counter()
     errors = []
     for key, reference in host.items():
         group = owner(key)
+        if ownership is not None and group != owner(key, ownership):
+            errors.append(
+                f"{key}: ownership changed from {owner(key, ownership)} to {group}"
+            )
         candidate = wheel[key]
         status = candidate["status"]
         prior = previous[key]
         if reference["status"] == "skip":
+            if prior != "skip":
+                errors.append(f"{key}: {prior} -> skip")
+            elif reasons is not None and reasons.get(key) != reference["reason"]:
+                errors.append(f"{key}: skip reason changed")
             if status != "skip" or reference["reason"] != candidate.get("reason"):
                 errors.append(f"{key}: inconsistent skip")
             counts["skip"] += 1
@@ -48,6 +56,23 @@ def compare(host, wheel, previous):
     return counts, errors
 
 
+def outcomes(expected):
+    return {case: status for status, ids in expected["cases"].items() for case in ids}
+
+
+def historical_owners(baseline, expected):
+    # Package is the default. Older releases kept only a coverage.toml file.
+    if "ownership" in expected:
+        groups = {"package": [], "mixed": [], "host": []}
+        for key in outcomes(expected):
+            group = expected["ownership"].get(key, "package")
+            groups[group].append(key.removeprefix("test.test_re."))
+        return groups
+    groups = tomllib.loads(Path(baseline).with_name("coverage.toml").read_text())
+    groups.pop("targets", None)
+    return groups
+
+
 def report(version, sha, out, baseline, *, current=True):
     expected = json.loads(Path(baseline).read_text())[version]
     if expected["commit"] != sha:
@@ -55,13 +80,17 @@ def report(version, sha, out, baseline, *, current=True):
     host, wheel = [
         json.loads((out / f"{mode}.json").read_text()) for mode in ("host", "wheel")
     ]
-    previous = {
-        case: status for status, ids in expected["cases"].items() for case in ids
-    }
-    counts, errors = compare(host, wheel, previous)
+    previous = outcomes(expected)
+    counts, errors = compare(
+        host,
+        wheel,
+        previous,
+        ownership=historical_owners(baseline, expected),
+        reasons=expected["skip_reasons"] if current else expected.get("skip_reasons"),
+    )
     if current:
         for key, row in wheel.items():
-            if row["status"] == "pass" and previous[key] in ("unsupported", "fail"):
+            if row["status"] == "pass" and previous[key] != "pass":
                 errors.append(f"{key}: record the new pass in baseline.json")
     open_cases = {
         k: TARGETS[k.removeprefix("test.test_re.")]

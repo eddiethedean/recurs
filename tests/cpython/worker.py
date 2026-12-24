@@ -11,7 +11,124 @@ from importlib import metadata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from report import owner
 from subprocess_checks import check_children, supervise
+
+
+class Routing:
+    """Trace package operations through helpers without counting unittest's own regexes."""
+
+    def __init__(self, target=None, *, isolated=False):
+        self.isolated = isolated
+        # Public operations can also be re-exported from another module.
+        self.entry_points = (
+            {
+                fn.__code__
+                for name, fn in vars(target).items()
+                if not name.startswith("_") and hasattr(fn, "__code__")
+            }
+            if target is not None
+            else set()
+        )
+        self.calls = set()
+        self.fallbacks = set()
+
+    def trace(self, frame, event, func):
+        if event == "call":
+            caller = frame.f_back
+            module = frame.f_globals.get("__name__", "")
+            name = frame.f_code.co_name
+        elif event == "c_call":
+            caller = frame
+            module = getattr(func, "__module__", "") or ""
+            name = func.__name__
+            if isinstance(getattr(func, "__self__", None), re.Pattern):
+                module = "re"
+        else:
+            return
+        if caller is None:
+            return
+        if module.split(".")[0] == "rust_re":
+            self.calls.add(name)
+            return
+        if module.split(".")[0] == "re" and name in {
+            "_compile",
+            "compile",
+            "search",
+            "match",
+            "prefixmatch",
+            "fullmatch",
+            "findall",
+            "finditer",
+            "split",
+            "sub",
+            "subn",
+            "escape",
+            "scanner",
+        }:
+            if self.isolated or caller.f_globals.get("__name__") == "test.test_re":
+                self.fallbacks.add(name)
+                return
+            # An external helper may sit between the public operation and re.
+            # The test frame alone is insufficient: assertRegex uses re too.
+            while caller is not None:
+                if (
+                    caller.f_code in self.entry_points
+                    or caller.f_globals.get("__name__", "").split(".")[0] == "rust_re"
+                ):
+                    self.fallbacks.add(name)
+                    break
+                caller = caller.f_back
+
+    def check(self, key, passed):
+        if self.fallbacks:
+            raise RuntimeError(f"{key}: stdlib regex fallback {self.fallbacks}")
+        if passed and owner(key) == "mixed":
+            required = {
+                "test_dealloc": {"finditer"},
+                "test_pickling": {"compile"},
+                "test_re_groupref_overflow": {"compile", "sub"},
+                "test_repeat_minmax_overflow_maxrepeat": {"match", "compile"},
+            }[key.rsplit(".", 1)[1]]
+            if missing := required - self.calls:
+                raise RuntimeError(f"{key}: missing package calls {missing}")
+
+
+def probe_operations(target):
+    """Exercise public calls without unittest helpers, including indirect delegation."""
+    operations = {
+        "compile": ("a",),
+        "escape": ("a",),
+        "sub": ("a", "b", "a"),
+        "subn": ("a", "b", "a"),
+    }
+    for name in ("search", "match", "fullmatch", "findall", "finditer", "split"):
+        operations[name] = ("a", "a")
+    if sys.version_info >= (3, 15):
+        operations["prefixmatch"] = ("a", "a")
+    probes = [(name, args, {}) for name, args in operations.items()]
+    probes.extend(
+        [
+            ("fullmatch", ("[a-c]+", "ABC"), {"flags": target.I}),
+            ("fullmatch", (b"a", b"a"), {}),
+            ("compile", (b"a",), {}),
+        ]
+    )
+    for name, args, kwargs in probes:
+        routing = Routing(isolated=True)
+        previous = sys.getprofile()
+        sys.setprofile(routing.trace)
+        try:
+            result = getattr(target, name)(*args, **kwargs)
+            if name == "compile":
+                result.search(args[0])
+            if name == "finditer":
+                list(result)
+        except target.UnsupportedFeature:
+            pass
+        finally:
+            sys.setprofile(previous)
+        routing.check(name, False)
 
 
 class Results(unittest.TestResult):
@@ -28,10 +145,18 @@ class Results(unittest.TestResult):
         self.row = self.cases[key] = {"status": "pass", "children": [], "details": []}
         self.guard = supervise(self.row["children"])
         self.guard.__enter__()
+        if self.target is not re:
+            self.routing = Routing(self.target)
+            self.previous_profile = sys.getprofile()
+            sys.setprofile(self.routing.trace)
 
     def stopTest(self, test):
+        if self.target is not re:
+            sys.setprofile(self.previous_profile)
         self.guard.__exit__(None, None, None)
         check_children(self.row["children"])
+        if self.target is not re:
+            self.routing.check(test.id(), self.row["status"] == "pass")
         super().stopTest(test)
 
     def addSkip(self, test, reason):
@@ -112,6 +237,7 @@ def main(root, mode, output):
     ):
         raise RuntimeError("Expected 0.1 preview calls did not reach rust_re")
     if mode == "wheel":
+        probe_operations(target)
         # Exercise the actual redirect and result collector with a known fault.
         probe = suite.ReTests("test_constants")
         fault = Results(target)

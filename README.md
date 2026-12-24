@@ -19,7 +19,7 @@ python3.14 -m venv .venv
 .venv/bin/python tests/cpython/run_suite.py
 ```
 
-The harness self-test deliberately raises an exception in one child and terminates a second child on timeout. The parent test must detect both. The first suite run downloads the corresponding CPython source archive from GitHub and caches only its test package under `target/cpython/`.
+The harness self-tests deliberately crash a child and time out workers, including one whose parent waits for completion. The child traceback is expected. The first suite run downloads the corresponding CPython source archive from GitHub and caches only its test package under `target/cpython/`.
 
 ## Compatibility baseline
 
@@ -37,13 +37,19 @@ Initial local results on macOS arm64 are shown below. Package counts exclude hos
 
 Known failures cover mutable placeholder types, missing private compiler helpers, flag formatting and the 3.15 module version warning. Each outstanding case has a [target milestone](tests/cpython/coverage.toml). The [reviewed baseline](tests/cpython/baseline.json) records outcomes by interpreter, revision and test ID.
 
-The 0.1 check accepts these recorded gaps. Missing tests, regressions, broken host baselines, worker failures and unmatched skips fail the check. Record new passes by moving their IDs into the pass list. Review new IDs and ownership whenever pins change. Pass a second baseline path to the runner to compare with a previous release as well.
+The 0.1 check accepts these recorded gaps. It rejects missing tests, regressions, broken host baselines, worker failures, new skips, changed skip reasons and changes to existing test ownership. Each baseline records skip reasons and lists host-only and mixed IDs under `ownership`. Other IDs belong to the package. Record new passes by moving their IDs into the pass list. The worker follows package calls through Python helpers to detect delegation to stdlib `re`. Separate probes cover flags, bytes and compiled patterns.
+
+Pass a previous release’s baseline path to `run_suite.py` for a same-pin comparison. For older baselines without ownership data, keep that release’s `coverage.toml` beside the JSON file.
+
+When updating a pin, change the CI matrix, `versions.toml`, ownership and the reviewed baseline together. CI checks the previous build on its original pin, rebuilds it for the new interpreter and compares both builds on the new suite. The candidate must also retain historical coverage for shared IDs. A stronger upstream assertion can fail on the reference build and pass on the candidate. If IDs change, add a `migrations` entry under the new version in `baseline.json`, keyed by the previous CPython commit. Its `added` and `removed` arrays must contain the exact sorted lists of full test IDs. The runner prints the expected lists for review.
 
 Each run writes a Markdown dashboard, raw outcomes, subprocess logs, ownership, environment and outstanding milestones to `target/reports/<python-version>/`. [CI](.github/workflows/ci.yml) publishes the summaries, wheels and report artifacts for the five interpreters.
 
 ## Publishing
 
 The [release workflow](.github/workflows/release.yml) runs on new Git tags matching `v*.*.*`. Set the version in the workspace `Cargo.toml` first. A tag such as `v0.1.0` must match that version exactly. Only tag a reviewed commit intended for public distribution.
+
+After `v0.1.0`, CI requires a previous release baseline. A tag qualifies only when GitHub Actions shows a successful Release push run for that tag and commit with successful `crates` and `pypi` jobs. CI stops if it cannot verify a qualifying release. Patch releases compare against the highest earlier patch on the same line. New minor releases use the highest patch of the preceding minor, and new major releases use the latest release of the preceding major.
 
 The workflow verifies the Rust package and Python source build, runs compatibility CI, and checks the five tested Linux x86-64 wheels and source archive. It publishes `rust-re-core` to crates.io with the GitHub secret `CARGO_REGISTRY_TOKEN` and `rust-re` to PyPI with `PYPI_API_TOKEN`. The PyO3 bindings are internal. Use a source install with Rust on platforms without wheels.
 

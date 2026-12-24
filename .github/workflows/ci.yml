@@ -7,6 +7,7 @@ on:
   workflow_call:
 permissions:
   contents: read
+  actions: read
 
 jobs:
   core:
@@ -39,18 +40,45 @@ jobs:
           maturin build --locked --release --compatibility pypi -i python
           python -m pip install --no-deps target/wheels/*.whl
       - run: python tests/cpython/test_harness.py
-      - name: Compare pinned host and wheel suites
+      - name: Select historical baseline and ownership
+        id: reference
         env:
+          GH_TOKEN: ${{ github.token }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          args=()
+          set -eo pipefail
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            BASE=$(git describe --tags --match 'v[0-9]*.[0-9]*.[0-9]*' --abbrev=0 HEAD^ 2>/dev/null || true)
+            BASE=$(python tests/cpython/reference.py tag "$GITHUB_REF_NAME")
           fi
-          if [[ -n "$BASE" ]] && git cat-file -e "$BASE:tests/cpython/baseline.json" 2>/dev/null; then
-            git show "$BASE:tests/cpython/baseline.json" > target/base.json
-            args+=(target/base.json)
+          if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]]; then
+            mkdir target/reference
+            git archive "$BASE" | tar -x -C target/reference
+            pin=$(python tests/cpython/reference.py pin target/reference/tests/cpython/baseline.json)
+            echo "pin=$pin" >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/setup-python@v6
+        id: old
+        if: steps.reference.outputs.pin != ''
+        with:
+          python-version: ${{ steps.reference.outputs.pin }}
+          update-environment: false
+      - name: Verify reference on original pin and build it for the new pin
+        if: steps.reference.outputs.pin != ''
+        working-directory: target/reference
+        env:
+          OLD_PYTHON: ${{ steps.old.outputs.python-path }}
+        run: |
+          "$OLD_PYTHON" -m venv old
+          maturin build --locked --release -i old/bin/python -o old-wheels
+          old/bin/python -m pip install --no-deps old-wheels/*.whl
+          old/bin/python tests/cpython/run_suite.py
+          python -m venv venv
+          maturin build --locked --release -i venv/bin/python -o new-wheels
+          venv/bin/python -m pip install --no-deps new-wheels/*.whl
+      - name: Compare pinned host and wheel suites
+        run: |
+          args=()
+          if [[ -d target/reference ]]; then args+=(target/reference); fi
           python tests/cpython/run_suite.py "${args[@]}"
       - uses: actions/upload-artifact@v4
         if: github.ref_type == 'tag'
