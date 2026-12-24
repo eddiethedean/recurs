@@ -22,7 +22,7 @@ assert match.re is ticket
 
 ### Proposed support matrix
 
-**CPython's official `Lib/test/test_re.py` is the primary compatibility suite for `rust_re`.** Run it on GIL-enabled CPython 3.11, 3.12, 3.13, 3.14 and 3.15. Each interpreter defines its own expected behavior. Track regressions during development and require full applicable parity on all five versions for [release](#7-verification-and-release-gates).
+**CPython's official `Lib/test/test_re.py` is the primary compatibility suite for `rust_re`.** Run it on GIL-enabled CPython 3.11, 3.12, 3.13, 3.14 and 3.15. Each interpreter defines its own expected behavior. Track regressions through the 0.x milestones. **Release 1.0.0 requires the full official suite to pass on all five versions** under the [release criteria](#7-verification-and-release-gates).
 
 | Runtime | Behavior to preserve |
 | --- | --- |
@@ -33,7 +33,7 @@ assert match.re is ticket
 
 The application-facing contract covers the documented module functions, flags, exceptions, compiled patterns and matches. Implement utilities such as `escape` in Rust. Preserve the host's exports, signatures, keyword handling and warnings. Do not patch `sys.modules` or depend on private `_sre` entry points.
 
-**Compatibility boundary.** A package-defined type cannot satisfy every native `re.Pattern` or `re.Match` identity check. Libraries that require those exact types remain an interoperability risk. Test and document this boundary before claiming drop-in compatibility. Private cache layout, free-threaded builds, other Python implementations and bulk APIs are outside the first release.
+**Compatibility boundary.** A package-defined type cannot satisfy every native `re.Pattern` or `re.Match` identity check. Libraries that require those exact types remain an interoperability risk. Test and document this boundary before claiming drop-in compatibility. Private cache layout, free-threaded builds, other Python implementations and bulk APIs are outside the 1.0 scope.
 
 ## 2. SOLID architecture for the Rust engine
 
@@ -144,6 +144,18 @@ Start with a direct literal search and a required-prefix scan. For `BUG-[0-9]+`,
 
 If profiles show repeated backtracking dominates regular patterns, evaluate a project-owned ordered finite automaton over the same intermediate representation. Admit a pattern only when the automaton preserves branch priority, captures and empty-match behavior for the requested operation. Keep the VM available for every case, including backreferences and conditionals. The [verification rules](#7-verification-and-release-gates) apply to each optimization.
 
+### Private compiler compatibility
+
+By milestone 0.9, expose `rust_re._compiler` both as a package attribute and as an importable submodule. Keep this interface private and separate from the public exports. The bindings expose the following Rust implementations even when optimizations are disabled.
+
+| Interface | Owner and behavior | Acceptance check |
+| --- | --- | --- |
+| `_compiler._generate_overlap_table(prefix)` | The core computes the length of the longest proper prefix that is also a suffix at each position, in linear time. Share the routine with prefix search. | Pass `ImplementationTest.test_overlap_table`. Compare empty, repeated and overlapping text and byte prefixes with the pinned host. |
+| `_compiler.MAXREPEAT` | Expose the repeat limit from the same target profile used by the parser and compiler. | Pass `ImplementationTest.test_signedness` and compare the numeric value and representation with the host. Test repeat counts at the boundary. |
+| `_compiler.MAXGROUPS` | Expose the profile's capture group limit and use it for group validation. | Compare its value with the target interpreter and test boundary validation without allocating billions of groups. |
+
+Use host values only as test references. The installed wheel must provide these names without importing the host compiler or calling `_sre`. Test direct attribute access before importing the submodule explicitly so the runner cannot hide a missing package attribute.
+
 ## 3. Python behavior that constrains the implementation
 
 ### Search windows and offsets
@@ -224,6 +236,7 @@ Use a Cargo workspace to enforce the [component boundaries](#component-boundarie
 │   │   ├── lib.rs             # Public core API and opaque program handle
 │   │   ├── parser.rs          # Python grammar, flags and source diagnostics
 │   │   ├── analysis.rs        # Width, nullability and required prefixes
+│   │   ├── prefix.rs          # Shared prefix overlap computation
 │   │   ├── compiler.rs        # Instruction generation and program metadata
 │   │   ├── planner.rs         # Eligibility checks and matcher construction
 │   │   ├── matcher.rs         # Matcher, Request, MatchRecord and MatchError
@@ -240,6 +253,7 @@ Use a Cargo workspace to enforce the [component boundaries](#component-boundarie
 │   └── bindings/src/
 │       ├── lib.rs             # PyO3 module and adapter construction
 │       ├── api.rs             # Arguments, result conversion and diagnostics
+│       ├── compiler_api.rs    # Private compiler helpers and profile constants
 │       ├── cache.rs           # Interpreter-local program and template caches
 │       ├── host.rs            # Subject owners, locale data and interrupt checks
 │       ├── objects.rs         # Pattern, Match and iterator types
@@ -247,13 +261,16 @@ Use a Cargo workspace to enforce the [component boundaries](#component-boundarie
 │       └── callbacks.rs       # Python replacement calls and result assembly
 ├── python/rust_re/
 │   ├── __init__.py            # Public exports and version-specific aliases
+│   ├── _compiler.py           # Re-export Rust compiler helpers and limits
 │   └── __init__.pyi           # Type stubs
 ├── tests/
 │   ├── cpython/
 │   │   ├── versions.toml      # CPython patch versions and source revisions
 │   │   ├── run_suite.py       # Run official test_re against re or rust_re
+│   │   ├── subprocess_checks.py # Child exit checks and failure probes
+│   │   ├── coverage.toml      # Test ownership by pinned revision and ID
 │   │   ├── report.py          # Per-version results and regression dashboard
-│   │   └── exclusions.toml    # Reviewed implementation-only tests by version
+│   │   └── baseline.json      # Per-version outcomes and open cases
 │   ├── test_contract.py       # Fixed public API examples
 │   ├── test_differential.py   # Generated comparisons with the host
 │   └── test_routing.py        # Compare VM and optimized execution
@@ -267,6 +284,13 @@ These examples supplement the official suite. Run this block once with the stand
 ```python
 import re
 import sys
+
+# The official suite accesses private compiler attributes through the package.
+assert re._compiler._generate_overlap_table("") == []
+assert re._compiler._generate_overlap_table("ababba") == [0, 0, 1, 2, 0, 1]
+assert re._compiler._generate_overlap_table(b"aaaa") == [0, 1, 2, 3]
+assert re._compiler.MAXREPEAT >= 0
+assert re._compiler.MAXGROUPS >= 0
 
 # Preserve the original search window and allow alternatives to reach the end.
 assert re.compile("^a").search("ba", 1) is None
@@ -360,33 +384,57 @@ if sys.version_info >= (3, 15):
 
 ### Primary compatibility gate — official CPython tests
 
-From phase 2 onward, run one required CI job per supported minor version on every pull request and release. The upstream suites for [3.11](https://github.com/python/cpython/blob/3.11/Lib/test/test_re.py), [3.12](https://github.com/python/cpython/blob/3.12/Lib/test/test_re.py), [3.13](https://github.com/python/cpython/blob/3.13/Lib/test/test_re.py), [3.14](https://github.com/python/cpython/blob/3.14/Lib/test/test_re.py) and [3.15](https://github.com/python/cpython/blob/v3.15.0/Lib/test/test_re.py) evolve independently. Use the following procedure for each job.
+Starting with milestone 0.1, run one required CI job per supported minor version on every pull request and release. The upstream suites for [3.11](https://github.com/python/cpython/blob/3.11/Lib/test/test_re.py), [3.12](https://github.com/python/cpython/blob/3.12/Lib/test/test_re.py), [3.13](https://github.com/python/cpython/blob/3.13/Lib/test/test_re.py), [3.14](https://github.com/python/cpython/blob/3.14/Lib/test/test_re.py) and [3.15](https://github.com/python/cpython/blob/v3.15.0/Lib/test/test_re.py) evolve independently. Use the following procedure for each job.
 
 1. **Pin the inputs.** Record the interpreter's exact patch version and matching CPython release commit in `tests/cpython/versions.toml`. Load `Lib/test` from that commit, including `test.support` and `test.re_tests`, even when the interpreter distribution omits the test package. Expose only the pinned `test` package to the runner so the rest of the standard library comes from the installed interpreter. Verify the loaded source paths.
 2. **Establish a baseline.** Run the unmodified `test.test_re` with `unittest` against stdlib `re`. Capture test IDs, outcomes and skip reasons. Fail the job if the suite is missing, collects no tests or fails on the reference interpreter.
 3. **Exercise the installed wheel.** In a fresh process outside the source tree, redirect the suite's `import re` and public `from re import …` bindings to `rust_re` before executing the test module. Preserve assertions, fixtures, source locations and test IDs. Leave `sys.modules["re"]` and test helpers bound to stdlib `re`. Check the wheel path, verify redirected bindings and trace an actual test call into the package.
-4. **Compare by test ID.** Pair each result with its stdlib baseline on the same runner and preserve upstream platform and resource skips with reasons. Reject missing IDs, unexpected skips, collection errors, crashes, timeouts and accidental use of the host engine at every phase. Apply the stage-specific criteria below to package failures.
+4. **Compare by test ID.** Pair each result with its stdlib baseline on the same runner and preserve upstream platform and resource skips with reasons. Reject missing IDs, unexpected skips, collection errors, crashes, timeouts and accidental use of the host engine at every milestone. Apply the version-specific criteria below to package failures.
 
 ### Suite adapter requirements
 
-- **Collection.** Audit imports and module-level decorators on every pin. The suite imports `Scanner` directly even though `re.__all__` omits it. Bind it explicitly to `rust_re.Scanner`. Provide the types needed at import time, including `Pattern`. During development, unfinished operations raise a recognizable unsupported-feature error when called. Keep those tests in the results and remove all placeholders before release.
+- **Collection.** Audit imports and module-level decorators on every pin. The suite imports `Scanner` directly even though `re.__all__` omits it. Bind it explicitly to `rust_re.Scanner`. Provide the types needed at import time, including `Pattern`. During development, unfinished operations raise a recognizable unsupported-feature error when called. Keep those tests in the results and remove all placeholders by milestone 0.9.
 - **Scanner behavior.** Implement `Pattern.scanner(string, pos, endpos)` over the Rust cursor, including its `pattern` attribute and sequential `match` and `search` methods. Build `Scanner.scan` on top, preserving rule order, action callbacks, ignored tokens and the unmatched remainder. Test both direct imports and the suite's mixed keyword-argument cases.
-- **Private imports.** Inventory dependencies such as `re._constants.MAXGROUPS`, `re._compile` and `_sre` per revision. Allow reference constants and import-only checks in the runner. Never route a package operation through a host helper. For mixed tests, retain the public assertions and verify that pickling reconstructs a package pattern. Keep excluded IDs visible in the report with a version and rationale. Only implementation-specific checks qualify for exclusion. Never exclude a public mismatch or count a host-only test as a package pass.
+- **Private imports.** Inventory dependencies such as `re._constants.MAXGROUPS`, `re._compile` and `_sre` per revision. Allow reference constants and import-only checks in the runner. Resolve `re._compiler` through the [package's Rust implementations](#private-compiler-compatibility). Never supply missing package attributes from stdlib. For mixed tests, retain the public assertions and verify that pickling reconstructs a package pattern.
 - **Debug output.** The official `DebugTests` compare exact opcode names, offsets and formatting. Generate this display from the Rust compiler's intermediate representation using a version-specific formatter. Keep the execution bytecode independent. Require exact output on repeated calls and verify that debug compilation bypasses caches.
+
+### Test ownership and subprocess checks
+
+Starting in 0.1, classify each pinned test ID in `coverage.toml`. Run every ID and record ownership separately from its outcome.
+
+| Ownership | Evidence required | Reporting |
+| --- | --- | --- |
+| Package | Verify the tested call or attribute resolves to the installed wheel. | Count toward package coverage. |
+| Mixed | Identify the package assertions and verify their bindings independently of host setup or helpers. | Include in the package denominator. Credit a pass only when the package assertions run and the test passes. |
+| Host only | Confirm that the test exercises CPython alone, such as a direct `_sre` case-helper test. | Include in the full suite result and list separately. Omit from both sides of the package coverage fraction. |
+
+Review classifications when updating a pin. Fail CI on unclassified IDs or unexpected host routing. A missing package implementation stays assigned to the package and counts as incomplete. The adapter's self-test must show that a passing host-only check cannot improve the package score.
+
+For subprocess tests such as `ReTests.test_regression_gh94675`, verify the child outcome independently of the parent assertion. A worker that exits after an exception can satisfy a timeout-only assertion.
+
+1. Track children launched by the case, associate them with the parent test ID and capture exit status, elapsed time and stderr. Use the same supervision for the reference and wheel runs. Keep upstream assertions unchanged.
+2. Require a successful exit for workers expected to complete normally. Fail the case on an unexpected nonzero exit, signal, missing status or timeout, even if the parent reports success. Terminate and reap timed-out workers. Preserve child diagnostics in the report.
+3. Add a supplemental check that runs the regression's substitution in a fresh worker, verifies the installed wheel path and returns a completion record with the result. Compare with the host in a separate worker. Treat absent completion as a failure. Run this check once substitution is implemented in 0.8 and require it for 1.0.
+4. In 0.1, test the supervisor with a successful child, a child that raises while its parent reports success, and a child that times out. The harness must reject both faulty runs and leave no workers behind.
 
 ### Development and release criteria
 
-| Stage | Required result |
+**Regression protection applies to every milestone and patch release.** Establish the first baseline in 0.1.0. From then on, compare each pull request with its target branch and each release candidate with the previous release on its release line. For a new milestone, use the latest release of the preceding milestone. For example, compare `0.1.1` with `0.1.0` and `0.2.0` with the latest `0.1.x`.
+
+Use identical interpreter pins and runner settings. Block newly failing or unsupported cases, missing IDs, new skips and loss of package coverage. Compare individual outcomes so gains elsewhere cannot offset a regression. A patch must also satisfy its milestone's exit criteria. Never replace the reference report with the candidate's results before the checks pass.
+
+| Milestone | Required result |
 | --- | --- |
-| Phase 1 | Build, install and import a wheel on all five runtimes. Run the standalone Rust tests. |
-| Phase 2 | Establish the first reviewed per-version report. Demonstrate that a deliberately broken package call is detected. Record incomplete cases by ID and planned phase. |
-| Phases 3–10 | Compare with the target branch on identical pins. Every previously passing applicable test must still pass. Reject newly failing or unsupported IDs. Review changes to exclusions separately. At each phase boundary, require its fixtures to pass and close the cases assigned to it. |
-| Phase 11 | Require the baseline Rust VM to pass every applicable test on all five runtimes. No outstanding failures, unsupported features or package-only skips. |
-| Phase 12 and releases | Repeat full parity checks on the baseline VM and default optimized wheels. Require the supplemental tests and performance and memory limits below. |
+| 0.1 | Build and import the wheel on all five runtimes. Run the standalone Rust tests. Establish a reviewed baseline for each official suite. Verify detection of a deliberate package failure, a hidden child failure and incorrect host-only attribution. Assign each incomplete case a target milestone. |
+| 0.2–0.8 | Pass each milestone's fixtures and close its assigned cases before tagging the release. |
+| 0.9 | Complete public API, private compiler and robustness checks. Publish any remaining failing test IDs and their causes as blockers for 1.0. |
+| **1.0 and later** | **Pass the full official CPython `test_re` suite on 3.11–3.15** with both the baseline Rust VM and the default optimized wheels. Pass the supplemental tests and meet the performance and memory budgets. |
 
-Publish a dashboard per Python version showing collected IDs, passes, failures, unsupported features, upstream skips, reviewed exclusions and regressions since the previous commit. Count each test in one outcome category and list regressions separately with the previous and current outcomes. Show the passing fraction over applicable baseline passes. Compare against the target branch as well so a regression cannot become the new reference within a pull request.
+**From 1.0.0 onward, the release gate applies independently to each interpreter and execution mode.** Require the same collected IDs as the pinned host suite and a pass for every test that passes on the host. Allow only upstream skips reproduced by the host on the same runner for the same reason. Report them separately. Any failure, error, unsupported case, project exclusion, project-added expected failure or extra skip blocks release.
 
-Archive machine-readable results, subtest details, exclusion reasons, Python patch version, CPython commit, platform, wheel, Rust toolchain, lockfile and enabled features. When a pin changes, run both revisions on the target branch, review added or removed tests and establish a same-pin comparison before merging. Require all five reports before release.
+Publish a dashboard per Python version showing collected IDs, passes, failures, unsupported features, upstream skips and regressions. Count each test in one outcome category and list regressions separately with the previous and current outcomes. Show two fractions. The full suite uses all host-passing IDs as its denominator. Package coverage uses only host-passing IDs classified as package or mixed. Count verified passes in each corresponding numerator. Report an empty denominator as unavailable.
+
+Archive machine-readable results, subtest details, skip reasons, Python patch version, CPython commit, platform, wheel, Rust toolchain, lockfile and enabled features. When a pin changes, run the old and new pins against the reference build, review added or removed tests and compare both builds on the new pins. Require all five reports before each release.
 
 ### Supplemental tests for parity and routing
 
@@ -420,7 +468,7 @@ Use `pytest-benchmark` or an equivalent repeatable harness. Compare host `re`, t
 
 ### Performance and memory budgets
 
-The following budgets are proposed targets. Establish the first measurements in phase 5. Freeze the fixtures, runner configuration and thresholds before phase 12. Publish all results, including misses. Changes to the budgets require a documented rationale and a new comparison on the same fixtures.
+The following budgets are proposed targets. Establish the first measurements in milestone 0.3. Freeze the fixtures, runner configuration and thresholds by the end of 0.9. Publish all results, including misses. Changes to the budgets require a documented rationale and a new comparison on the same fixtures.
 
 Use a dedicated runner for each interpreter comparison. Run three independent rounds per implementation with warmup and identical inputs. For each implementation take the median of its three round medians, then divide the candidate time by the reference time. Record dispersion and rerun noisy comparisons before making a release decision.
 
@@ -431,23 +479,23 @@ Use a dedicated runner for each interpreter comparison. Run three independent ro
 | Release latency | On each 32 B precompiled control, median package time must be at most 1.05 times stdlib time. Report cold compilation and cache churn separately. |
 | Release memory | In fresh, matched processes, peak resident memory per fixed case must be at most 1.25 times the stdlib peak plus 8 MiB. Include a cache-churn run with 2,048 distinct short patterns. Require no outstanding buffer exports after all iterators and matches are released. |
 
-The fixed cases use precompiled `BUG-[0-9]+` searches with a late hit or a miss, and fully consumed `[0-9]+` iteration over repeated log records. Run each on 1 MiB ASCII, multibyte text and raw bytes, with matching 32 B controls. Size text fixtures by UTF-8 length and record code-point counts. Check results before timing. Apply the release budgets to default wheels even if no optimization qualifies.
+The fixed cases use precompiled `BUG-[0-9]+` searches with a late hit or a miss, and fully consumed `[0-9]+` iteration over repeated log records. Run each on 1 MiB ASCII, multibyte text and raw bytes, with matching 32 B controls. Size text fixtures by UTF-8 length and record code-point counts. Check results before timing. Apply the release budgets to default wheels from 1.0.0 onward even if no optimization qualifies.
 
-## 8. Twelve-phase implementation plan
+## 8. Versioned implementation roadmap
 
-| Phase | Deliverable | Exit condition |
-| --- | --- | --- |
-| 1. Workspace and CI | Create the Cargo workspace, standalone Rust core, PyO3 bindings, maturin build and five-version CI matrix. | The dependency check passes, core tests run without Python and each installed wheel imports outside the checkout. |
-| 2. CPython harness | Pin official suites and helpers. Build the adapter, collection interface, exclusion register and dashboard. | Collect the same IDs as the host on all five versions. Detect a deliberate package failure and approve the initial baseline. |
-| 3. Tokenizer and parser | Parse text and bytes with original offsets, escapes, groups, scoped flags and version rules. | Syntax fixtures verify trees, group numbering, invalid syntax, warning locations and exception attributes. |
-| 4. Intermediate representation and compiler | Analyze widths, nullability and prefixes. Lower to instructions with counters, source spans and debug metadata. | Validate jump targets, overflow behavior and fixed-width lookbehind. Large counted repeats compile without expanding every iteration. |
-| 5. Basic VM and literals | Implement the matcher contract, VM, interrupt adapter, subject readers and minimal pattern and match objects. | Literal searches, anchored matches and full matches pass on text and bytes. Inject an interrupt and verify propagation. Record initial timing and memory baselines. |
-| 6. Branches, repeats and captures | Add classes, ordered alternation, greedy and lazy repeats, capture logs and rollback. | Pass the opening example, alternative retry, nested capture, unmatched group and zero-progress repeat fixtures. |
-| 7. Advanced syntax | Implement nested assertions, backreferences, conditionals, atomic groups and possessive repeats. | Verify assertion commitment, outer rollback and atomic boundaries using the section 6 examples and targeted official tests. |
-| 8. Unicode, bytes and locale | Generate versioned tables. Complete case handling, named escapes, bytes-like inputs and match-time locale behavior. | Reproduce the tables, pass the profile checks and verify lone surrogates, invalid UTF-8, buffer lifetime and locale changes. |
-| 9. Iteration and splitting | Share the cursor across `finditer`, `findall`, `split`, `Pattern.scanner` and `Scanner`. | Test the cursor with a scripted matcher. Check adjacent empty and consuming matches, captured delimiters, scanner actions, mutation and buffer release. |
-| 10. Replacements | Implement template parsing, `expand`, `sub`, `subn` and callable replacements. | Pass text and bytes cases for invalid templates on misses, deletion, callback order, deferred type errors, exceptions and re-entry. |
-| 11. API parity and robustness | Finish exports, signatures, errors, warnings, debug formatting, object protocols and caching. Fuzz the parser and VM and check memory and interrupts. | Baseline VM passes the full applicable matrix. No placeholders, unresolved crashes, leaked buffers or unexplained parity failures remain. |
-| 12. Optimization and release | Register literal and prefix scans in the planner. Enable only qualifying optimizations and publish results and limitations. | Each matcher passes the shared contract tests. VM and default execution pass section 7 on all target versions. Default wheels meet release timing and memory budgets. |
+Each milestone uses a major and minor number. Its first release adds patch number zero. **Milestone 0.1 ships as `0.1.0`.** Patch releases such as `0.1.1` inherit their milestone's requirements and the [regression checks](#development-and-release-criteria). The 0.x releases are development previews and must disclose incomplete features and outstanding test failures.
+
+| Milestone | First release | Scope | Exit condition |
+| --- | --- | --- | --- |
+| 0.1 | `0.1.0` | **Workspace, CI and CPython harness.** Set up the standalone Rust core, PyO3 bindings, maturin, five-version CI matrix, pinned official suites, adapter and dashboard. | Core tests and dependency checks pass without Python. Installed wheels import outside the checkout. Classify all host test IDs, verify package and subprocess failure detection, and publish separate suite and package baselines. |
+| 0.2 | `0.2.0` | **Parser and compiler.** Tokenize and parse text and bytes with scoped flags and version rules. Analyze widths, nullability and prefixes. Lower the intermediate representation to instructions with counters, source spans and debug metadata. | Verify syntax trees, group numbering, warning locations, errors, jump targets, overflow and fixed-width lookbehind. Compile large counted repeats without expanding every iteration. |
+| 0.3 | `0.3.0` | **Basic VM and literals.** Implement the matcher contract, VM, interrupt adapter, subject readers and minimal pattern and match objects. | Literal searches, anchored matches and full matches pass on text and bytes. Inject an interrupt and verify propagation. Record initial timing and memory baselines. |
+| 0.4 | `0.4.0` | **Branches, repeats and captures.** Add classes, ordered alternation, greedy and lazy repeats, capture logs and rollback. | Pass the opening example, alternative retry, nested capture, unmatched group and zero-progress repeat fixtures. |
+| 0.5 | `0.5.0` | **Advanced syntax.** Implement nested assertions, backreferences, conditionals, atomic groups and possessive repeats. | Verify assertion commitment, outer rollback and atomic boundaries using the section 6 examples and targeted official tests. |
+| 0.6 | `0.6.0` | **Unicode, bytes and locale.** Generate versioned tables. Complete case handling, named escapes, bytes-like inputs and match-time locale behavior. | Reproduce the tables, pass the profile checks and verify lone surrogates, invalid UTF-8, buffer lifetime and locale changes. |
+| 0.7 | `0.7.0` | **Iteration and splitting.** Share the cursor across `finditer`, `findall`, `split`, `Pattern.scanner` and `Scanner`. | Test the cursor with a scripted matcher. Check adjacent empty and consuming matches, captured delimiters, scanner actions, mutation and buffer release. |
+| 0.8 | `0.8.0` | **Replacements.** Implement template parsing, `expand`, `sub`, `subn` and callable replacements. | Pass text and bytes cases for invalid templates on misses, deletion, callback order, deferred type errors, exceptions and re-entry. Verify substitution in a supervised child process. |
+| 0.9 | `0.9.0` | **API parity and robustness.** Finish exports, signatures, errors, warnings, debug formatting, object protocols, caching and the private `_compiler` interface. Fuzz the parser and VM and check memory and interrupts. | Pass `test_overlap_table` and `test_signedness` using Rust helpers. Resolve public API differences, remove placeholders and fix crashes and buffer leaks. Freeze benchmark fixtures and publish any remaining 1.0 blockers. |
+| 1.0 | `1.0.0` | **Full compatibility and optimization.** Close all remaining test gaps. Register literal and prefix scans in the planner, enable only qualifying optimizations and publish results and limitations. | Pass the full official CPython `re` suite on 3.11–3.15 in both execution modes and meet every [release criterion](#7-verification-and-release-gates). |
 
 Consider `findall_many` and `sub_many` only when profiling shows that crossing the Python boundary dominates the workload.
