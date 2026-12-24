@@ -142,4 +142,4 @@ jobs:
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: python -m twine upload --non-interactive --skip-existing dist/*
+        run: python -m twine upload --non-interactive --verbose --skip-existing dist/*
