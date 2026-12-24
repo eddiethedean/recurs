@@ -40,7 +40,7 @@ class LiteralChecks(unittest.TestCase):
             self.assertIsNone(re.compile("a").prefixmatch("ba"))
 
     def test_bound_overflow(self):
-        for source in ("ab", b"ab"):
+        for source, wrong_kind in [("ab", b"ab"), (b"ab", "ab")]:
             p = re.compile(source)
             operations = [p.search, p.match, p.fullmatch]
             if sys.version_info >= (3, 15):
@@ -55,6 +55,14 @@ class LiteralChecks(unittest.TestCase):
                             op(source, value)
                         with self.assertRaises(OverflowError):
                             op(source, 0, value)
+                        # Bounds are converted before the subject is inspected.
+                        for subject in (wrong_kind, None):
+                            with self.assertRaises(OverflowError):
+                                op(subject, value)
+                            with self.assertRaises(OverflowError):
+                                op(subject, 0, value)
+                    with self.assertRaises(TypeError):
+                        op(wrong_kind, 0, 2)
 
     def test_windows(self):
         # Each row specifies search, match and fullmatch spans in that order.
@@ -71,6 +79,9 @@ class LiteralChecks(unittest.TestCase):
             (r"\Ab", "ba", 0, 2, (0, 1), (0, 1), None),
             ("^b", "a\nb", 2, 3, None, None, None),
             ("(?m:^b)", "a\nb", 2, 3, (2, 3), (2, 3), (2, 3)),
+            # Only anchors without MULTILINE let search stop after the first start.
+            ("^b", "a\nb", 0, 3, None, None, None),
+            ("(?m:^b)", "a\nb", 0, 3, (2, 3), None, None),
             ("b$", "ab\nx", 1, 3, (1, 2), (1, 2), None),
             ("(?m)b$", "ab\nx", 0, 4, (1, 2), None, None),
             (r"b\Z", "ab\nx", 1, 3, None, None, None),
