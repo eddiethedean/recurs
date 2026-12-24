@@ -39,6 +39,23 @@ class LiteralChecks(unittest.TestCase):
             self.assertEqual(re.prefixmatch("a", "ab").span(), (0, 1))
             self.assertIsNone(re.compile("a").prefixmatch("ba"))
 
+    def test_bound_overflow(self):
+        for source in ("ab", b"ab"):
+            p = re.compile(source)
+            operations = [p.search, p.match, p.fullmatch]
+            if sys.version_info >= (3, 15):
+                operations.append(p.prefixmatch)
+            for op in operations:
+                with self.subTest(op=op):
+                    # The two representable extremes clip to the whole subject.
+                    m = op(source, -sys.maxsize - 1, sys.maxsize)
+                    self.assertEqual((m.pos, m.endpos), (0, 2))
+                    for value in (-sys.maxsize - 2, sys.maxsize + 1):
+                        with self.assertRaises(OverflowError):
+                            op(source, value)
+                        with self.assertRaises(OverflowError):
+                            op(source, 0, value)
+
     def test_windows(self):
         # Each row specifies search, match and fullmatch spans in that order.
         cases = [
@@ -60,7 +77,9 @@ class LiteralChecks(unittest.TestCase):
             (r"b\Z", "ab\nx", 1, 2, (1, 2), (1, 2), (1, 2)),
         ]
         if sys.version_info >= (3, 14):
-            cases.append((r"b\z", "abc", 1, 2, (1, 2), (1, 2), (1, 2)))
+            cases.append((r"b\z", "ab\nx", 1, 2, (1, 2), (1, 2), (1, 2)))
+            cases.append((r"b\z", "ab\nx", 1, 3, None, None, None))
+            cases.append((r"b\z", "ab\n", 1, 3, None, None, None))
         for source, text, lo, hi, *expected in cases:
             for pattern, subject in [(source, text), (source.encode(), text.encode())]:
                 p = re.compile(pattern)

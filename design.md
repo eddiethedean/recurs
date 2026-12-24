@@ -243,6 +243,7 @@ Use a Cargo workspace to enforce the [component boundaries](#component-boundarie
 │   │   ├── interrupts.rs      # InterruptCheck contract
 │   │   ├── vm.rs              # Choices, repeats, assertions and captures
 │   │   ├── subject.rs         # Code-point and byte readers
+│   │   ├── window.rs          # Bound clipping and candidate positions
 │   │   ├── profile.rs         # Version rules and character data
 │   │   ├── unicode/           # Generated tables for each supported profile
 │   │   ├── debug.rs           # Version-specific CPython debug formatting
@@ -568,7 +569,7 @@ Decide whether the VM supports the entire program before trying a candidate. Exe
 
 #### Implementation order
 
-1. **Subject readers and requests.** Borrow bytes or Python code points for one call. Keep byte patterns distinct from ASCII text even if both use byte storage. Preserve lone surrogates and NUL. Reject mixed pattern and subject kinds with `TypeError`. Convert bounds using Python's index protocol, clip each independently to the subject length and keep offsets wide enough for the whole subject. Carry the original window separately from the next candidate and forbidden empty offset in the [matcher request](#search-contract-and-extension-points).
+1. **Subject readers and requests.** Borrow bytes or Python code points for one call. Keep byte patterns distinct from ASCII text even if both use byte storage. Preserve lone surrogates and NUL. Reject mixed pattern and subject kinds with `TypeError`. Convert each bound using Python's index protocol. Raise `OverflowError` if either value falls outside the `Py_ssize_t` range before clipping. Pass the signed bounds to [`SearchWindow::new`](crates/core/src/window.rs) to clip each independently to `[0, subject_len]`. Keep offsets in `usize` throughout the core. Carry the original window separately from the next candidate and forbidden empty offset in the [matcher request](#search-contract-and-extension-points).
 2. **Baseline VM.** Interpret the emitted instructions iteratively with a program counter and a subject offset. Reset both for each candidate. Search tries each start through `endpos`, including overlapping starts. Prefix and full match try only `pos`. At `Accept`, enforce the full-match end and empty-result restriction. A rejected empty result in search allows the next start. Keep scratch state private to the operation. Defer choice stacks and capture rollback to 0.4 and optimized scans to 1.0.
 3. **Interrupts.** Poll `InterruptCheck` at a bounded work interval across candidate changes and within long instruction sequences. Count failed comparisons as work. On interruption stop immediately and return `MatchError::Interrupted`. The PyO3 adapter saves the exception from the interpreter's signal check and re-raises that same exception. Propagate allocation failures as `MemoryError`. Never retry either failure.
 4. **Python operations.** Route module and compiled `search`, `match` and `fullmatch` through the same core operation. Add `prefixmatch` on both surfaces on 3.15. A miss returns `None`. A hit returns a `Match` holding `re`, `string`, `pos`, `endpos` and an owned group-zero span. Support `group`, `start`, `end` and `span` with omitted group or group zero. Reject missing groups with `IndexError`. Both `lastindex` and `lastgroup` are `None`. No borrowed view escapes the call.
@@ -581,10 +582,12 @@ Use the same expected spans in core tests and the [isolated Python fixture](test
 | --- | --- |
 | Search for `aab` in `aaab` | Retry at offset 1 after the partial match fails. Return `(1, 4)`. Prefix and full match miss. |
 | Match `ab` in `xaby` with bounds `(1, 3)` | All three modes give `(1, 3)`. Shortening the window to `(1, 2)` makes all three miss. |
+| Either bound outside `[-sys.maxsize - 1, sys.maxsize]` | All compiled matching methods raise `OverflowError` for text and bytes. The two representable extremes clip to zero and the subject length. |
+| Search across 2³¹ and 2³² on a 64-bit target | For each boundary `n`, use a logical length of `n + 1` and start at `n - 1`. The [Rust window tests](crates/core/src/window.rs) require all three starts through `n + 1` without allocating the subject. When the VM lands, use a synthetic reader to verify that `$` returns the span `(n + 1, n + 1)`. |
 | Empty pattern on `abc` with bounds `(2, 1)` | Prefix match returns `(2, 2)` and keeps both bounds. Search and full match miss. Clipping `(9, 9)` gives `(3, 3)` in all modes. |
 | Search for an empty pattern on `abc` starting at 1 with an empty result forbidden at 1 | The core returns `(2, 2)`. Forbidding the only candidate at the end of the subject exhausts search. |
 | Start anchors at offset 2 in `a\nb` | `\Ab` and `^b` miss. `(?m:^b)` can see the preceding newline and succeeds. |
-| End anchors on `ab\nx` with bounds `(1, 3)` | `b$` matches before the final visible newline but fails full match. `b\Z` misses until `endpos=2`. Check `\z` as a strict end on 3.14 and later. |
+| End anchors on `ab\nx` with bounds `(1, 3)` | `b$` matches before the final visible newline but fails full match. `b\Z` misses until `endpos=2`. On 3.14 and later, `b\z` also misses before the newline and succeeds at `endpos=2`. |
 | Interrupt a long miss and a long single-candidate match | Force a later poll to fail in each Rust test. Confirm no further polls, no partial record and successful reuse of the same program. In a supervised Python child, raise a distinctive exception from a signal handler during matching and verify its identity and normal child completion. |
 
 #### Release checks and measurements
@@ -596,7 +599,7 @@ Before tagging `0.3.0`, extend [the reporter](tests/cpython/report.py) and its s
 | Official case under `ReTests` | What it verifies |
 | --- | --- |
 | `test_compile` | Pattern type, recompilation identity and invalid input |
-| `test_large_search` | Zero-width `$` at the subject end and full-width offsets. Record the actual input size used by the upstream memory decorator. |
+| `test_large_search` | Zero-width `$` at the subject end. The default upstream memory decorator uses 5,147 characters on all five pins, so this run cannot detect 32-bit truncation. Record the actual input size for large-memory runs. |
 | `test_sre_character_literals` | Text literals, escaped code points and invalid escape diagnostics |
 | `test_sre_byte_literals` | Raw bytes, octal and hexadecimal escapes and invalid escape diagnostics |
 
