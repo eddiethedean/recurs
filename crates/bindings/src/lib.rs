@@ -1,6 +1,7 @@
 use pyo3::{
     exceptions::{PyImportError, PyMemoryError, PyTypeError, PyValueError},
     prelude::*,
+    types::PyDict,
 };
 use recurs_core::{
     ErrorKind, InterruptCheck, MatchError, MatchMode, Profile, Program, Request, SearchWindow,
@@ -59,8 +60,15 @@ impl Compiled {
         self.0.groups()
     }
     #[getter]
-    fn groupindex(&self) -> std::collections::BTreeMap<String, u32> {
-        self.0.group_names().clone()
+    fn groupindex<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        // Python exposes names in definition order. The core map sorts by name.
+        let mut names: Vec<_> = self.0.group_names().iter().collect();
+        names.sort_unstable_by_key(|(_, group)| **group);
+        let index = PyDict::new(py);
+        for (name, group) in names {
+            index.set_item(name, group)?;
+        }
+        Ok(index)
     }
 
     fn find(

@@ -1,7 +1,10 @@
 """Phase 0.3 contract. Run with python -I literal_checks.py host or wheel."""
 
+import linecache
 import sys
 import unittest
+import warnings
+from contextlib import suppress
 
 if sys.argv[1:] == ["host"]:
     import re
@@ -25,6 +28,27 @@ class LiteralChecks(unittest.TestCase):
         # Compilation still exposes metadata for programs outside the literal VM.
         p = re.compile(r"(?P<word>ab)+")
         self.assertEqual((p.groups, p.groupindex), (1, {"word": 1}))
+        # Names keep their definition order, including nested groups.
+        p = re.compile("(?P<z>(?P<b>a))(c)(?P<m>d)")
+        self.assertEqual(list(p.groupindex.items()), [("z", 1), ("b", 2), ("m", 4)])
+
+    def test_warning_location(self):
+        names = ["search", "match", "fullmatch"]
+        if sys.version_info >= (3, 15):
+            names.append("prefixmatch")
+        unsupported = getattr(re, "UnsupportedFeature", ())
+        for name in names:
+            # A distinct source avoids the host's pattern cache.
+            source = f"[a&&b]{name}"
+            op = getattr(re, name)
+            with self.subTest(name=name), warnings.catch_warnings(record=True) as seen:
+                warnings.simplefilter("always")
+                with suppress(unsupported):
+                    op(source, "")
+                self.assertEqual([w.category for w in seen], [FutureWarning])
+                self.assertEqual(seen[0].filename, __file__)
+                line = linecache.getline(__file__, seen[0].lineno)
+                self.assertEqual(line.strip(), 'op(source, "")')
 
     def test_module(self):
         for source, subject in [("ab", "xab"), (b"ab", b"xab")]:

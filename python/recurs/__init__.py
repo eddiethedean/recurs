@@ -209,8 +209,8 @@ if sys.version_info >= (3, 13):
     PatternError = error
 
 
-def compile(pattern, flags=0):
-    """Compile in Rust and retain the original pattern."""
+def _compile(pattern, flags):
+    """Every public caller must call this directly so warnings name the user's line."""
     if isinstance(pattern, Pattern):
         if flags:
             raise ValueError("cannot process flags argument with a compiled pattern")
@@ -238,7 +238,7 @@ def compile(pattern, flags=0):
         warnings.warn(
             f"{message} at position {position}",
             DeprecationWarning if deprecated else FutureWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
     if failure is not None:
         kind, message, pos, codepoints = failure
@@ -261,16 +261,21 @@ def compile(pattern, flags=0):
     return result
 
 
+def compile(pattern, flags=0):
+    """Compile in Rust and retain the original pattern."""
+    return _compile(pattern, flags)
+
+
 def search(pattern, string, flags=0):
-    return compile(pattern, flags).search(string)
+    return _compile(pattern, flags).search(string)
 
 
 def match(pattern, string, flags=0):
-    return compile(pattern, flags).match(string)
+    return _compile(pattern, flags).match(string)
 
 
 def fullmatch(pattern, string, flags=0):
-    return compile(pattern, flags).fullmatch(string)
+    return _compile(pattern, flags).fullmatch(string)
 
 
 _flags = {
