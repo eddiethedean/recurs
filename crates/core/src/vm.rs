@@ -1,7 +1,7 @@
 use crate::{
     compiler::{Instruction, Op},
     parser::{Atom, I},
-    Program, SearchWindow, Source,
+    Bound, Program, SearchWindow, Source,
 };
 use std::ops::Range;
 
@@ -119,6 +119,16 @@ impl Vm<'_> {
             // An empty prefix may still match in a reversed window.
             return pos..=pos;
         }
+        // Even the shortest match must fit between its start and endpos.
+        let last = match self.0.width().min {
+            Bound::Exact(min) => usize::try_from(min)
+                .ok()
+                .and_then(|n| endpos.checked_sub(n)),
+            Bound::Overflow | Bound::Unbounded => None,
+        };
+        let Some(last) = last else {
+            return std::ops::RangeInclusive::new(1, 0);
+        };
         // A later start cannot satisfy an initial absolute anchor. Use its
         // scoped flags, since the enclosing pattern can have a different mode.
         let first = &self.0.code[0];
@@ -127,11 +137,7 @@ impl Vm<'_> {
             Op::Atom(Atom::Anchor('^')) => first.flags & MULTILINE == 0,
             _ => false,
         };
-        SearchWindow {
-            pos: r.next,
-            endpos: if absolute { endpos.min(r.next) } else { endpos },
-        }
-        .search_starts()
+        r.next..=if absolute { last.min(r.next) } else { last }
     }
 }
 
@@ -206,6 +212,33 @@ mod tests {
         fn interrupted(&mut self) -> bool {
             false
         }
+    }
+
+    #[test]
+    fn search_only_tries_starts_that_fit_the_minimum_width() {
+        let input = Source::Bytes(b"aaaaaa");
+        let mut request = Request {
+            subject: &input,
+            window: SearchWindow::new(6, 0, 5),
+            next: 1,
+            mode: MatchMode::Search,
+            forbidden_empty: None,
+        };
+        let program = compile(
+            Profile::for_python(3, 14).unwrap(),
+            Source::Bytes(b"aaa$"),
+            0,
+        )
+        .result
+        .unwrap();
+        let vm = Vm(&program);
+        assert!(vm.candidates(request).eq([1, 2]));
+        assert_eq!(vm.find(request, &mut Never).unwrap().unwrap().span, 2..5);
+        request.next = 3;
+        assert!(vm.candidates(request).is_empty());
+        request.next = 0;
+        request.window.endpos = 2;
+        assert!(vm.candidates(request).is_empty());
     }
 
     #[test]

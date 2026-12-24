@@ -131,11 +131,8 @@ class Pattern:
 
 
 def _check_group(group):
-    try:
-        if operator.index(group) == 0:
-            return
-    except TypeError:
-        pass
+    if hasattr(type(group), "__index__") and operator.index(group) == 0:
+        return
     raise IndexError("no such group")
 
 
@@ -174,7 +171,10 @@ class Match:
         if isinstance(self.string, bytes):
             return bytes.__getitem__(self.string, bounds)
         with memoryview(self.string) as view:
-            return view.tobytes()[bounds]
+            if not view.nbytes:
+                return b""
+            with view.cast("B") as raw:
+                return raw[bounds].tobytes()
 
     def group(self, *groups):
         if len(groups) <= 1:

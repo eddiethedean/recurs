@@ -3,6 +3,7 @@
 import copy
 import linecache
 import sys
+import tracemalloc
 import unittest
 import warnings
 from contextlib import suppress
@@ -16,6 +17,40 @@ else:
 
 
 class LiteralChecks(unittest.TestCase):
+    def test_group_index_errors(self):
+        marker = TypeError("index conversion failed")
+
+        class BrokenIndex:
+            def __index__(self):
+                raise marker
+
+        m = re.match("a", "a")
+        for op in (m.group, m.start, m.end, m.span, m.__getitem__):
+            with self.subTest(op=op):
+                with self.assertRaises(TypeError) as caught:
+                    op(BrokenIndex())
+                self.assertIs(caught.exception, marker)
+                with self.assertRaises(IndexError):
+                    op("missing")
+
+    def test_group_copies_only_matched_bytes(self):
+        data = bytearray(1024 * 1024)
+        data[5:7] = b"ab"
+        with memoryview(data).cast("I") as subject:
+            m = re.search(b"ab", subject)
+            self.assertEqual(m.span(), (5, 7))
+            data[5:7] = b"cd"
+            # Measure extraction alone. The search may copy the input.
+            tracemalloc.start()
+            try:
+                group = m.group()
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertEqual(group, b"cd")
+            self.assertLess(peak, len(data) // 2)
+        self.assertEqual(re.match(b"", bytearray()).group(), b"")
+
     def test_pattern(self):
         for source, flags in [("ab", re.UNICODE), (b"ab", 0)]:
             p = re.compile(source)
