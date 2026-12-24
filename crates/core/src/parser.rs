@@ -1,8 +1,10 @@
 use crate::{CompileError as Error, ErrorKind, Profile, Source, Warning};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt::Write;
 use std::ops::Range;
 
+pub(crate) const TEMPLATE: u32 = 1;
 pub(crate) const I: u32 = 2;
 const L: u32 = 4;
 const U: u32 = 32;
@@ -118,14 +120,7 @@ pub(crate) fn parse(
         depth: 0,
     };
     let root = p.expr()?;
-    if p.peek().is_some() {
-        return Err(syntax(p.pos, "unbalanced parenthesis"));
-    }
-    for (n, at) in p.conditions {
-        if n as usize >= p.closed.len() {
-            return Err(syntax(at, format!("invalid group reference {n}")));
-        }
-    }
+    // CPython resolves global flags before trailing tokens and deferred references.
     let flags = p.flags;
     let conflict = if bytes && flags & U != 0 {
         Some("cannot use UNICODE flag with a bytes pattern")
@@ -140,6 +135,14 @@ pub(crate) fn parse(
     };
     if let Some(msg) = conflict {
         return Err(Error::new(ErrorKind::Flags, msg));
+    }
+    if p.peek().is_some() {
+        return Err(syntax(p.pos, "unbalanced parenthesis"));
+    }
+    for (n, at) in p.conditions {
+        if n as usize >= p.closed.len() {
+            return Err(syntax(at, format!("invalid group reference {n}")));
+        }
     }
     Ok(Tree {
         profile,
@@ -184,6 +187,46 @@ impl Parser<'_> {
             .map(|&c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER))
             .collect()
     }
+    // Unquoted diagnostics embed the token as written. Bytes use ASCII
+    // backslash escapes, while text may include non-scalar Python code points.
+    fn token_error(&self, start: usize, prefix: &str) -> Error {
+        let token = &self.src[start..self.pos];
+        let mut message = prefix.to_owned();
+        let mut surrogate = false;
+        for &unit in token {
+            match char::from_u32(unit) {
+                Some(c) if self.bytes && !c.is_ascii() => write!(message, "\\x{unit:02x}").unwrap(),
+                Some(c) => message.push(c),
+                None => {
+                    surrogate = true;
+                    write!(message, "\\u{unit:04x}").unwrap();
+                }
+            }
+        }
+        let mut error = syntax(start, message);
+        if surrogate {
+            error.message_codepoints = Some(
+                prefix
+                    .chars()
+                    .map(u32::from)
+                    .chain(token.iter().copied())
+                    .collect(),
+            );
+        }
+        error
+    }
+
+    fn unknown_extension(&mut self, at: usize) -> Error {
+        // The extension's final token may be an escape, e.g. (?P\d).
+        if self.src[self.pos - 1] == u32::from('\\') && self.next().is_none() {
+            return syntax(self.pos - 1, "bad escape (end of pattern)");
+        }
+        if let Err(error) = self.check_lookahead() {
+            return error;
+        }
+        self.token_error(at + 1, "unknown extension ")
+    }
+
     fn node(&self, start: usize, kind: Kind) -> Node {
         Node {
             kind,
@@ -313,6 +356,7 @@ impl Parser<'_> {
                     self.pos = at + 1;
                     return Ok(None);
                 }
+                self.check_lookahead()?;
                 let min = lo.unwrap_or(0);
                 if min >= self.profile.repeat_limit()
                     || hi.is_some_and(|n| n >= self.profile.repeat_limit())
@@ -345,6 +389,7 @@ impl Parser<'_> {
         if !self.eat(end) {
             return Err(syntax(start, format!("missing {end}, unterminated name")));
         }
+        self.check_lookahead()?;
         Ok(name)
     }
     fn group_name(&mut self, end: char) -> Result<String> {
@@ -355,38 +400,26 @@ impl Parser<'_> {
     }
 
     fn validate_name(&mut self, name: &str, start: usize) -> Result<()> {
-        // Latin-1 identifier properties are stable across the five profiles.
-        if name.chars().any(|c| c as u32 > 255) {
+        // The original units distinguish a lone surrogate from U+FFFD.
+        let units = &self.src[start..self.pos - 1];
+        let surrogate = units.iter().any(|&v| char::from_u32(v).is_none());
+        if !surrogate && units.iter().any(|&v| v > 255) {
             return Err(Error::new(
                 ErrorKind::Unsupported,
                 "Unicode group identifiers require character tables",
             ));
         }
-        let valid = name
-            .chars()
-            .enumerate()
-            .all(|(i, c)| c == '_' || c.is_alphabetic() || i > 0 && c.is_ascii_digit());
+        // U+00B7 is an identifier continuation even though it isn't a letter.
+        let valid = !surrogate
+            && name.chars().enumerate().all(|(i, c)| {
+                c == '_' || c.is_alphabetic() || (i > 0 && (c.is_ascii_digit() || c == '·'))
+            });
         let legacy = self.bytes && !name.is_ascii();
         if !valid || legacy {
-            let shown = if self.bytes {
-                name.chars()
-                    .map(|c| {
-                        if c.is_ascii() {
-                            c.to_string()
-                        } else {
-                            format!("\\x{:02x}", c as u32)
-                        }
-                    })
-                    .collect()
-            } else {
-                name.to_owned()
-            };
-            let shown = if self.bytes {
-                shown
-            } else {
-                shown.replace('\\', "\\\\")
-            };
-            let message = format!("bad character in group name '{shown}'");
+            let message = format!(
+                "bad character in group name {}",
+                quote_name(units, self.bytes)
+            );
             if !valid || !self.profile.legacy_group_names() {
                 return Err(syntax(start, message));
             }
@@ -456,10 +489,15 @@ impl Parser<'_> {
         Ok(())
     }
     fn lookup(&self, name: &str, at: usize) -> Result<u32> {
-        self.names
-            .get(name)
-            .copied()
-            .ok_or_else(|| syntax(at, format!("unknown group name '{name}'")))
+        self.names.get(name).copied().ok_or_else(|| {
+            syntax(
+                at,
+                format!(
+                    "unknown group name {}",
+                    quote_name(&self.src[at..self.pos - 1], self.bytes)
+                ),
+            )
+        })
     }
     fn group(&mut self, at: usize) -> Result<Option<Kind>> {
         let outer_flags = self.flags;
@@ -473,10 +511,6 @@ impl Parser<'_> {
             capture = false;
             let extension = self.pos;
             self.check_lookahead()?;
-            if self.eat('\\') {
-                let escaped = self.next().unwrap();
-                return Err(syntax(at + 1, format!("unknown extension ?\\{escaped}")));
-            }
             match self
                 .next()
                 .ok_or_else(|| syntax(self.pos, "unexpected end of pattern"))?
@@ -499,7 +533,7 @@ impl Parser<'_> {
                         let n = self.lookup(&name, start)?;
                         return Ok(Some(Kind::Atom(self.reference(n, start)?)));
                     }
-                    Some(c) => return Err(syntax(at + 1, format!("unknown extension ?P{c}"))),
+                    Some(_) => return Err(self.unknown_extension(at)),
                     None => return Err(syntax(self.pos, "unexpected end of pattern")),
                 },
                 '>' => atomic = true,
@@ -509,9 +543,7 @@ impl Parser<'_> {
                         self.behind.get_or_insert(self.closed.len() as u32);
                         match self.next() {
                             Some(op @ ('=' | '!')) => op,
-                            Some(other) => {
-                                return Err(syntax(at + 1, format!("unknown extension ?<{other}")))
-                            }
+                            Some(_) => return Err(self.unknown_extension(at)),
                             None => return Err(syntax(self.pos, "unexpected end of pattern")),
                         }
                     } else {
@@ -524,13 +556,13 @@ impl Parser<'_> {
                     self.check_behind(n)?;
                     condition = Some(n)
                 }
-                c if flag(c) != 0 || c == '-' => {
+                c if flag(c, self.profile) != 0 || c == '-' => {
                     self.pos = extension;
                     if self.inline_flags(at)? {
                         return Ok(None);
                     }
                 }
-                other => return Err(syntax(at + 1, format!("unknown extension ?{other}"))),
+                _ => return Err(self.unknown_extension(at)),
             }
         }
         self.global = false;
@@ -552,7 +584,8 @@ impl Parser<'_> {
                     return Err(syntax(
                         at + 4,
                         format!(
-                            "redefinition of group name '{name}' as group {n}; was group {old}"
+                            "redefinition of group name {} as group {n}; was group {old}",
+                            quote_name(&self.src[at + 4..self.pos - 1], self.bytes)
                         ),
                     ));
                 }
@@ -606,12 +639,19 @@ impl Parser<'_> {
         let mut del = 0;
         let mut removing = false;
         while let Some(c) = self.peek() {
+            if add & TEMPLATE != 0 && matches!(c, '-' | ':') {
+                return Err(syntax(
+                    self.pos,
+                    "bad inline flags: cannot turn on global flag",
+                ));
+            }
             if c == '-' && !removing {
                 self.pos += 1;
+                self.check_lookahead()?;
                 removing = true;
                 continue;
             }
-            let bit = flag(c);
+            let bit = flag(c, self.profile);
             if bit == 0 {
                 if c.is_ascii_alphabetic() {
                     return Err(syntax(self.pos, "unknown flag"));
@@ -619,6 +659,7 @@ impl Parser<'_> {
                 break;
             }
             self.pos += 1;
+            self.check_lookahead()?;
             if removing {
                 if bit & MODES != 0 {
                     return Err(syntax(
@@ -650,6 +691,7 @@ impl Parser<'_> {
             }
         }
         if !removing && self.eat(')') {
+            self.check_lookahead()?;
             if !self.global {
                 return Err(syntax(
                     at,
@@ -670,6 +712,13 @@ impl Parser<'_> {
                 } else {
                     "missing -, : or )"
                 },
+            ));
+        }
+        self.check_lookahead()?;
+        if del & TEMPLATE != 0 {
+            return Err(syntax(
+                self.pos - 1,
+                "bad inline flags: cannot turn off global flag",
             ));
         }
         if add & del != 0 {
@@ -728,6 +777,7 @@ impl Parser<'_> {
                     self.pos += 1;
                     v = v * 16 + d;
                 }
+                self.check_lookahead()?;
                 if v > 0x10ffff {
                     return Err(syntax(
                         at,
@@ -751,6 +801,7 @@ impl Parser<'_> {
                         self.pos += 1;
                         v = v * 8 + d;
                     }
+                    self.check_lookahead()?;
                     if v > 255 {
                         return Err(syntax(
                             at,
@@ -767,6 +818,7 @@ impl Parser<'_> {
                         self.pos += 1;
                         n = n * 10 + d;
                     }
+                    self.check_lookahead()?;
                     return self.reference(n, at);
                 }
             }
@@ -831,19 +883,15 @@ impl Parser<'_> {
             self.check_lookahead()?;
             match (left, right) {
                 (Item::Literal(a), Item::Literal(b)) if a <= b => items.push(Item::Range(a, b)),
-                _ => {
-                    return Err(syntax(
-                        start,
-                        format!("bad character range {}", self.string(start, self.pos)),
-                    ))
-                }
+                _ => return Err(self.token_error(start, "bad character range ")),
             }
         }
         Ok(Atom::Set(negative, items))
     }
 }
-fn flag(c: char) -> u32 {
+fn flag(c: char, profile: Profile) -> u32 {
     match c {
+        't' if profile.template_flag() => TEMPLATE,
         'i' => I,
         'L' => L,
         'm' => 8,
@@ -853,4 +901,34 @@ fn flag(c: char) -> u32 {
         'a' => A,
         _ => 0,
     }
+}
+
+// Python uses repr for text group names and ascii for byte group names.
+fn quote_name(units: &[u32], bytes: bool) -> String {
+    let quote = if units.contains(&u32::from('\'')) && !units.contains(&u32::from('"')) {
+        '"'
+    } else {
+        '\''
+    };
+    let mut result = String::from(quote);
+    for &u in units {
+        match char::from_u32(u) {
+            Some(c) if c == quote || c == '\\' => {
+                result.push('\\');
+                result.push(c);
+            }
+            Some('\n') => result.push_str("\\n"),
+            Some('\t') => result.push_str("\\t"),
+            Some('\r') => result.push_str("\\r"),
+            Some(c)
+                if c.is_control() || matches!(c, '\u{a0}' | '\u{ad}') || bytes && !c.is_ascii() =>
+            {
+                write!(result, "\\x{u:02x}").unwrap()
+            }
+            Some(c) => result.push(c),
+            None => write!(result, "\\u{u:04x}").unwrap(),
+        }
+    }
+    result.push(quote);
+    result
 }

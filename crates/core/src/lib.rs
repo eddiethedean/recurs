@@ -28,7 +28,10 @@ pub enum ErrorKind {
 #[derive(Debug, PartialEq, Eq)]
 pub struct CompileError {
     pub kind: ErrorKind,
+    /// Rust-readable message with any lone surrogates escaped.
     pub message: String,
+    /// Exact Python message when it cannot be represented by a Rust String.
+    pub message_codepoints: Option<Vec<u32>>,
     pub position: Option<usize>,
 }
 
@@ -37,6 +40,7 @@ impl CompileError {
         Self {
             kind,
             message: msg.into(),
+            message_codepoints: None,
             position: None,
         }
     }

@@ -32,6 +32,9 @@ impl Profile {
     pub(crate) fn legacy_group_names(self) -> bool {
         self.minor == 11
     }
+    pub(crate) fn template_flag(self) -> bool {
+        self.minor < 13
+    }
     pub fn end_anchor(self) -> bool {
         self.minor >= 14
     }

@@ -1,5 +1,5 @@
 use crate::{
-    parser::{Atom, Kind, Node, Tree, I},
+    parser::{Atom, Kind, Mode, Node, Tree, I, TEMPLATE},
     CompileError, ErrorKind,
 };
 
@@ -81,10 +81,14 @@ impl Facts {
 
 pub(crate) fn analyze(tree: &mut Tree) -> Result<Facts, CompileError> {
     let mut groups = vec![Width::exact(0); tree.groups as usize + 1];
-    visit(&mut tree.root, &mut groups, tree.profile.lookbehind_limit())
+    visit(&mut tree.root, &mut groups, tree.profile)
 }
-fn visit(node: &mut Node, groups: &mut [Width], limit: u64) -> Result<Facts, CompileError> {
-    let mut child = |n: &mut Node| visit(n, groups, limit);
+fn visit(
+    node: &mut Node,
+    groups: &mut [Width],
+    profile: crate::Profile,
+) -> Result<Facts, CompileError> {
+    let mut child = |n: &mut Node| visit(n, groups, profile);
     let zero = || Facts::new(Width::exact(0));
     Ok(match &mut node.kind {
         Kind::Atom(Atom::Anchor(_)) => zero(),
@@ -111,7 +115,7 @@ fn visit(node: &mut Node, groups: &mut [Width], limit: u64) -> Result<Facts, Com
         } => {
             let w = child(body)?.width;
             if *behind {
-                if w.min > Exact(limit) {
+                if w.min > Exact(profile.lookbehind_limit()) {
                     return Err(CompileError::new(
                         ErrorKind::Syntax,
                         "looks too much behind",
@@ -155,7 +159,23 @@ fn visit(node: &mut Node, groups: &mut [Width], limit: u64) -> Result<Facts, Com
             acc.branch(child(no)?);
             acc
         }
-        Kind::Repeat { body, min, max, .. } => {
+        Kind::Repeat {
+            body,
+            min,
+            max,
+            mode,
+        } => {
+            if profile.template_flag() && node.flags & TEMPLATE != 0 {
+                let op = match mode {
+                    Mode::Greedy => "MAX_REPEAT",
+                    Mode::Lazy => "MIN_REPEAT",
+                    Mode::Possessive => "POSSESSIVE_REPEAT",
+                };
+                return Err(CompileError::new(
+                    ErrorKind::Syntax,
+                    format!("internal: unsupported template operator {op}"),
+                ));
+            }
             let sub = child(body)?;
             let mut facts = Facts::new(Width {
                 min: sub.width.min.times(Some(*min)),

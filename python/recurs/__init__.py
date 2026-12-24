@@ -32,7 +32,7 @@ class error(Exception):
     def __init__(self, msg, pattern=None, pos=None):
         self.msg, self.pattern, self.pos = msg, pattern, pos
         self.lineno = self.colno = None
-        if pos is not None:
+        if pattern is not None and pos is not None:
             newline = b"\n" if isinstance(pattern, bytes) else "\n"
             self.lineno = pattern.count(newline, 0, pos) + 1
             self.colno = pos - pattern.rfind(newline, 0, pos)
@@ -61,7 +61,9 @@ def compile(pattern, flags=0):
             stacklevel=2,
         )
     if failure is not None:
-        kind, message, pos = failure
+        kind, message, pos, codepoints = failure
+        if codepoints is not None:
+            message = "".join(map(chr, codepoints))
         if kind == "syntax":
             raise error(message, pattern if pos is not None else None, pos)
         raise {

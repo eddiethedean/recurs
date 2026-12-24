@@ -11,7 +11,7 @@ fn profile(py: Python<'_>) -> PyResult<Profile> {
 }
 
 type Warning = (String, usize, bool);
-type Diagnostic = (&'static str, String, Option<usize>);
+type Diagnostic = (&'static str, String, Option<usize>, Option<Vec<u32>>);
 
 #[pyfunction]
 fn compile(
@@ -47,7 +47,7 @@ fn compile(
             ErrorKind::Recursion => "recursion",
             ErrorKind::Unsupported => "unsupported",
         };
-        (kind, e.message, e.position)
+        (kind, e.message, e.position, e.message_codepoints)
     });
     Ok((warnings, error))
 }

@@ -213,3 +213,93 @@ fn diagnostic_order_and_offsets() {
         assert_eq!(failure.position, Some(at));
     }
 }
+
+#[test]
+fn middle_dot_continues_identifiers() {
+    for minor in 11..=15 {
+        let profile = Profile::for_python(3, minor).unwrap();
+        let units: Vec<_> = "(?P<a·b>x)(?P=a·b)(?(a·b)y)"
+            .chars()
+            .map(u32::from)
+            .collect();
+        let p = compile(profile, Source::Text(&units), 0).result.unwrap();
+        assert_eq!(p.group_names()["a·b"], 1);
+        let output = compile(profile, Source::Bytes(b"(?P<a\xb7b>x)"), 0);
+        if minor == 11 {
+            assert_eq!(output.result.unwrap().group_names()["a·b"], 1);
+            assert_eq!(output.warnings.len(), 1);
+            assert!(output.warnings[0].deprecated);
+            assert_eq!(
+                output.warnings[0].message,
+                r"bad character in group name 'a\xb7b'"
+            );
+        } else {
+            assert_eq!(output.result.unwrap_err().position, Some(4));
+            assert!(output.warnings.is_empty());
+        }
+    }
+    assert_eq!(err("(?P<·a>x)").position, Some(4));
+}
+
+#[test]
+fn flag_conflicts_precede_deferred_errors() {
+    let pattern = [97, 41];
+    for (src, flags) in [(Source::Text(&pattern), 4), (Source::Bytes(b"(?(1)a)"), 32)] {
+        assert_eq!(
+            compile(profile(), src, flags).result.unwrap_err().kind,
+            ErrorKind::Flags
+        );
+    }
+    assert_eq!(
+        compile(profile(), Source::Bytes(b"["), 32)
+            .result
+            .unwrap_err()
+            .kind,
+        ErrorKind::Syntax
+    );
+}
+
+#[test]
+fn preserve_diagnostic_tokens() {
+    assert_eq!(err(r"(?P\d)").message, r"unknown extension ?P\d");
+    assert_eq!(
+        err("(?P<a'b>x)").message,
+        r#"bad character in group name "a'b""#
+    );
+    assert_eq!(
+        err("(?P<a\nb>x)").message,
+        r"bad character in group name 'a\nb'"
+    );
+    let e = compile(profile(), Source::Text(&[40, 63, 0xd800, 41]), 0)
+        .result
+        .unwrap_err();
+    assert_eq!(e.message, r"unknown extension ?\ud800");
+    assert_eq!(e.message_codepoints.unwrap().last(), Some(&0xd800));
+    for prefix in [
+        "(?P",
+        "(?<",
+        "(?i",
+        "(?P<1>",
+        "a{2,1}",
+        r"\11",
+        r"\400",
+        r"\U00110000",
+    ] {
+        let e = err(&format!("{prefix}\\"));
+        assert_eq!(e.message, "bad escape (end of pattern)");
+        assert_eq!(e.position, Some(prefix.len()));
+    }
+}
+
+#[test]
+fn legacy_template_flag_is_profile_specific() {
+    for minor in 11..=15 {
+        let profile = Profile::for_python(3, minor).unwrap();
+        let output = compile(profile, Source::Bytes(b"(?tx)"), 0);
+        if minor < 13 {
+            assert_eq!(output.result.unwrap().flags(), 65);
+        } else {
+            assert_eq!(output.result.unwrap_err().message, "unknown extension ?t");
+        }
+    }
+}
