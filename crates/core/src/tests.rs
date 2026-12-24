@@ -205,6 +205,9 @@ fn diagnostic_order_and_offsets() {
         ("*\\", "bad escape (end of pattern)", 1),
         ("(?x)#note\\", "bad escape (end of pattern)", 9),
         ("(?i-i:a)", "bad inline flags: flag turned on and off", 5),
+        ("(?ié)", "unknown flag", 3),
+        ("(?i-字:a)", "unknown flag", 4),
+        ("(?i1)", "missing -, : or )", 3),
         ("(?<=a(?(1)b))(c)", "cannot refer to an open group", 10),
         (r"(?P<x\>y)", "missing >, unterminated name", 4),
     ] {

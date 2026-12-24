@@ -681,7 +681,8 @@ impl Parser<'_> {
             }
             let bit = flag(c, self.profile);
             if bit == 0 {
-                if c.is_ascii_alphabetic() {
+                // CPython uses str.isalpha here, so letters beyond ASCII count too.
+                if c.is_alphabetic() {
                     return Err(syntax(self.pos, "unknown flag"));
                 }
                 break;

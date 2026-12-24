@@ -108,6 +108,9 @@ for name in ["a'b", "a'\"b", "a\nb", "a\tb", "a\\b", "\x00", "\xad", "\ud800"]:
 check_error(b"(?P<\xe9\n>x)", r"bad character in group name '\xe9\n'", 4)
 check_error(r"(?P\d)", r"unknown extension ?P\d", 1)
 check_error(r"(?<\d)", r"unknown extension ?<\d", 1)
+for source, pos in [("(?ié)", 3), ("(?i字)", 3), ("(?i-é:a)", 4), (b"(?i\xe9)", 3)]:
+    check_error(source, "unknown flag", pos)
+check_error("(?i1)", "missing -, : or )", 3)
 check_error("(?P\ud800)", "unknown extension ?P\ud800", 1)
 check_error("[\ud800-a]", "bad character range \ud800-a", 1)
 check_error(b"(?\xe9)", r"unknown extension ?\xe9", 1)
