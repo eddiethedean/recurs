@@ -1,4 +1,4 @@
-# rust_re design — Python regular expressions with Rust acceleration
+# rust_re design — A Python-compatible regex engine written in Rust
 
 **Status** — Proposed architecture. This repository contains a design only. The examples below run against CPython and define expected behavior for the future package.
 
@@ -16,13 +16,13 @@ assert match.span() == (2, 8)
 assert match.re is ticket
 ```
 
-**Compatibility comes first.** Use the host's `re` to validate every new pattern. Accelerate an operation only when its pattern, flags, input and requested result fit a tested subset. Keep the validated Python pattern available for all other calls. This costs an extra compilation on a cold Rust path and lets us ship a useful subset without implementing a second Python parser.
+**Compatibility comes first.** Implement Python regex semantics in our own Rust core. Use CPython's `re` as the reference in tests and benchmarks. No runtime pattern validation, matching or replacement depends on the host regex engine. Python still provides the interpreter, objects and user callbacks.
 
-**Performance is a release criterion.** The first workloads are repeated searches and token extraction from logs, including long misses. Measure end-to-end Python calls, including compilation, conversion and result construction. Publish results separately for each backend.
+**Performance is a release criterion.** The first workloads are repeated searches and token extraction from logs, including long misses. Measure end-to-end Python calls, including compilation, conversion and result construction. Compare the baseline Rust VM, optimized Rust execution and stdlib `re` separately.
 
 ### Proposed support matrix
 
-Target GIL-enabled CPython 3.11–3.15. Each minor version supplies its own reference behavior. Only advertise a version after its installed wheel passes the release checks in [section 7](#7-verification-and-release-gates).
+**CPython's official `Lib/test/test_re.py` is the primary compatibility suite for `rust_re`.** Run it on GIL-enabled CPython 3.11, 3.12, 3.13, 3.14 and 3.15. Each interpreter defines its own expected behavior. Track regressions during development and require full applicable parity on all five versions for [release](#7-verification-and-release-gates).
 
 | Runtime | Behavior to preserve |
 | --- | --- |
@@ -31,64 +31,131 @@ Target GIL-enabled CPython 3.11–3.15. Each minor version supplies its own refe
 | 3.14 | Accept the end anchor `\z` and allow `\B` to match empty input, as specified by [Python 3.14](https://docs.python.org/3.14/library/re.html#regular-expression-syntax). |
 | 3.15 | Expose [`prefixmatch`](https://docs.python.org/3.15/library/re.html#re.prefixmatch) on the module and compiled patterns. Retain `match`. |
 
-The application-facing contract covers the documented module functions, flags, exceptions, compiled patterns and matches. Delegate utilities such as `escape` directly to the host. Preserve the host's exports, signatures, keyword handling and warnings. Do not patch `sys.modules` or depend on private `_sre` entry points.
+The application-facing contract covers the documented module functions, flags, exceptions, compiled patterns and matches. Implement utilities such as `escape` in Rust. Preserve the host's exports, signatures, keyword handling and warnings. Do not patch `sys.modules` or depend on private `_sre` entry points.
 
-**Compatibility boundary.** A package wrapper cannot satisfy every native `re.Pattern` or `re.Match` identity check. Libraries that require those exact types remain an interoperability risk. Test and document this boundary before claiming drop-in compatibility. Private cache layout, free-threaded builds, other Python implementations and bulk APIs are outside the first release.
+**Compatibility boundary.** A package-defined type cannot satisfy every native `re.Pattern` or `re.Match` identity check. Libraries that require those exact types remain an interoperability risk. Test and document this boundary before claiming drop-in compatibility. Private cache layout, free-threaded builds, other Python implementations and bulk APIs are outside the first release.
 
-## 2. How a call reaches an engine
+## 2. SOLID architecture for the Rust engine
 
-### Compile once, choose per operation
+### Dependency policy
 
-1. **Bind arguments.** Preserve Python's validation order. Accept the package's own compiled patterns and host `re.Pattern` objects. Recompiling a package pattern with zero flags returns that object. Supplying nonzero flags with a compiled pattern raises the host's error.
-2. **Validate the source.** On a cache miss call the saved stdlib `re.compile` with the original source and flags. Propagate its errors and warnings. Read effective flags, group counts and names from the compiled object. Preserve the original source separately from any Rust translation.
-3. **Build a plan.** Recognize only the grammar below. Generate Rust syntax from recognized tokens. If recognition is incomplete or the Rust compiler rejects a valid Python pattern or exceeds its compile budget, keep a Python-only plan.
-4. **Choose at call time.** Check the operation, input type, bounds and required captures before execution. A single compiled pattern can run `search` in Rust and `sub` in Python. Record the chosen backend and reason in test builds.
-5. **Return one consistent API.** Wrap results from either engine. Commit to one backend before yielding an item or calling user code. Never restart an observable operation, repeat a callback or treat an engine failure as a failed match.
+Build the parser, compiler, matcher, search optimizations and replacement engine in this repository. The core must build and run its Rust tests without Python or an external regex engine. PyO3 provides the Python interface and maturin builds wheels. Use other crates selectively for well-defined utilities such as byte search when measurements justify them. Keep a simple Rust implementation to test each optimized primitive against.
 
-| Backend | Eligibility | Release policy |
-| --- | --- | --- |
-| Tier 1 · Rust `regex` | A recognized pattern and a supported operation on an eligible subject | Enable each combination after differential and performance checks. |
-| Tier 2 · Rust `fancy-regex` | Candidate for selected lookarounds and backreferences | Experimental and disabled by default. Require separate correctness, runtime-limit and performance evidence. |
-| Tier 3 · CPython `re` | All other valid combinations, including locale-sensitive matching, unsupported flags and replacements | Required from the first build. Keep the original compiled pattern alive. |
+Neither the `regex` family, `fancy-regex` nor RustPython's SRE engine is required for matching. They can serve as engineering references or benchmark comparisons. The package must never hand a pattern to another engine for validation, compilation or execution.
 
-A Rust syntax error cannot identify which engine should run. For example, Rust accepts `\p{L}` while Python rejects it. Both engines accept `\w`, yet their Unicode definitions differ. Python validation catches the first case. The allowlist below handles the second.
+### Component boundaries
 
-### First Rust subset
+Use two workspace crates. `rust-re-bindings` depends on `rust-re-core`. The core defines the rules for compilation, matching and iteration. The bindings manage interpreter access, Python object lifetimes and calls into Python. Only the bindings depend on PyO3.
 
-Start with exact built-in `str` patterns and subjects, no explicit flags, and only the implicit Unicode flag. Admit one or more consecutive atoms from this grammar. Brackets and the plus sign inside quotes denote literal pattern syntax.
+The diagram traces a pattern from compilation through one operation. The core returns owned match data so the bindings can safely create a Python object after the search ends.
 
 ```text
-pattern  ::= atom+
-atom     ::= literal | "[0-9]+" | "[A-Za-z0-9_]+"
-literal  ::= one ASCII letter, digit, space, underscore, slash, colon or hyphen
+Compile    Bindings → Parser → Analyzer → Compiler → Program
+Plan       Program + operation + input kind → Planner → Matcher
+Search     Bindings → Operation → Cursor → Matcher (VM or optimized)
+Return     Matcher → MatchRecord → Cursor → Operation → Bindings
 ```
 
-Escape literal runs before emitting Rust syntax. Require complete consumption of the source. Reject every other token, including escapes, anchors, capture groups and inline flags, from this path. For `match` and `fullmatch` on the default window, generate a noncapturing group with a Rust `\A` start assertion and, for `fullmatch`, a strict `\z` end assertion. These generated assertions never enter the Python parser. Every admitted match consumes at least one character. This makes iteration straightforward and avoids accidental support for nullable patterns.
-
-| Call | Initial route | Reason |
+| SOLID principle | Design decision | How to verify it |
 | --- | --- | --- |
-| `search(r"BUG-[0-9]+", "🔧 BUG-42")` | Rust text | Literal prefix and an explicit ASCII digit class. |
-| `findall(r"[0-9]+", "id=12, rev=3")` | Rust text after iteration tests pass | No empty matches or capture reshaping. |
-| `sub(r"[0-9]+", callback, text)` | CPython | Callback ordering and exception behavior are observable. |
-| `search(r"\d+", "١٢")` | CPython | Unicode decimal digits extend beyond ASCII. |
-| `search(r"(?<=id=)[0-9]+", text)` | CPython | Lookbehind requires context outside the candidate match. |
-| `compile(r"\p{L}")` | Python exception | Invalid Python syntax. No Rust compilation. |
+| Single responsibility | The parser owns syntax, the analyzer proves properties, the compiler emits instructions, the VM explores choices and the cursor advances between matches. | Test each stage from its inputs and outputs. A change to empty-match iteration belongs in the cursor tests. |
+| Open/closed | Each search optimization supplies an eligibility check and a matcher. Register it in the planner. Version differences live in compatibility profiles. | Add a prefix scan without changing the parser, cursor, Python API or baseline VM. |
+| Liskov substitution | Every selected matcher honors the same search contract over its admitted inputs. | Compare each eligible implementation against the VM on identical requests, including misses, capture order and failures. |
+| Interface segregation | A cursor asks for one match. Template expansion reads capture data. Interrupt checks answer one question. | Test the cursor with a scripted matcher and expansion with saved captures, without starting Python or compiling a pattern. |
+| Dependency inversion | The core defines the interfaces it consumes. The bindings supply host services at the call boundary. | Build and test the core without Python. Inject a deterministic interrupt check in Rust tests. |
 
-Add bytes support separately using `regex::bytes::Regex` with Unicode mode disabled for the admitted ASCII syntax. Test arbitrary bytes, including invalid UTF-8. The [Rust bytes API](https://docs.rs/regex/latest/regex/bytes/struct.Regex.html) can otherwise apply Unicode matching.
+### What each component owns
+
+| Owner | Input and output | Lifetime |
+| --- | --- | --- |
+| Binding module | Select the profile, translate arguments, manage caches and map diagnostics to Python exceptions and warnings. | One instance per interpreter. |
+| Compilation pipeline | Turn original source and flags into a syntax tree, analyzed intermediate representation and immutable `Program`. The debug formatter reads compiler metadata. | Discard temporary structures after compilation. Patterns and caches may share the program. |
+| Planner | Select an execution strategy from proven pattern properties, operation mode, input kind and flags. | Choose once per operation, before observable work. |
+| Matcher | Execute one request using private scratch space. Return a match, a miss or an error. | One execution context per active operation. Choices, captures and repeat counters never enter the program cache. |
+| Cursor | Track the original window, next candidate and suppression of a repeated empty match. | One per iterator or consuming operation. |
+| Output operations | Turn ordered matches into split fields, template pieces or replacement requests. Track output boundaries and counts independently of search progress. | One per call. The bindings own Python return objects and perform the final join for callable replacements. |
+
+### Search contract and extension points
+
+Use concrete Rust types for the fixed compilation stages. Keep traits at boundaries with interchangeable behavior. The internal matcher is bound to its program at construction. Its only operation searches for one result. Expose `InterruptCheck` to the bindings so the core can poll without importing Python.
+
+```rust
+pub(crate) trait Matcher {
+    fn find(
+        &mut self,
+        request: Request<'_>,
+        interrupts: &mut dyn InterruptCheck,
+    ) -> Result<Option<MatchRecord>, MatchError>;
+}
+
+pub trait InterruptCheck {
+    fn interrupted(&mut self) -> bool;
+}
+```
+
+- **Request.** Borrow the subject for this call. Carry the original normalized window, next candidate, mode (`Search`, `Prefix` or `Full`) and optional offset where an empty result is forbidden. Supply current byte classification data for locale-dependent matching. Never retain the borrowed view in a returned record.
+- **Result.** `Ok(Some(record))` carries the first permitted match in Python order, optional spans for all captures and the last group closed. `Ok(None)` means the requested search is exhausted. `Err` propagates failures such as interruption or allocation failure. The cursor advances only on a successful match and stops on exhaustion or error.
+- **Eligibility.** The planner selects the VM if no optimization proves eligibility. Once selected, a matcher must handle every subsequent cursor position in that operation, including an empty-match restriction. A runtime error must never trigger a retry. Use static dispatch for matching instructions and keep strategy selection outside the loop.
+- **Extension example.** A prefix matcher can propose candidate starts and use the VM to check each one. It must preserve the original window and stop at the first valid match. Register this composition as one strategy. A failed candidate continues the search, while a VM error ends it.
+- **Host services.** The bindings provide the interrupt check and current locale data. Poll at bounded work intervals, including during long scans. Preserve a pending Python exception in the adapter and restore it when Rust reports interruption. The core receives only Rust values. Use a no-op check or a check that interrupts on a chosen poll in core tests.
+
+For example, `pattern.sub(callback, text)` creates a cursor and matcher. The Rust replacement operation yields a match record to the binding, which creates a `Match` and invokes the callback. Resume with fresh access to the subject only if the callback returns. A recursive call on the same pattern shares its immutable program and allocates independent execution state. No Python callback runs inside the VM.
+
+### From source to a match
+
+1. **Bind arguments.** Select a compatibility profile for the running Python minor version. Preserve argument validation order. Recompiling a package pattern with zero flags returns the same object. Reject extra flags on compiled patterns. For interoperability with a host `re.Pattern`, read its source and flags and compile them locally. Never call its matching methods.
+2. **Parse Python syntax.** Use separate text and byte readers with a common parser. Track source positions, scoped flags, capture numbers, group names and references. Emit diagnostics in original source units. For example, reject `\p{L}` and accept `\z` only on profiles that support it.
+3. **Analyze the pattern.** Compute minimum and maximum width, whether a match can be empty, and any literal prefix required at the start of every match. Check fixed-width lookbehind, group references and flag conflicts. Treat unknown optimization properties conservatively.
+4. **Compile an immutable program.** Lower the syntax tree to our own instructions. Retain group metadata, effective flags and source spans for diagnostics. Represent large bounded repetitions with counters. Keep compiled programs shareable and execution state local to each search or iterator.
+5. **Execute in Rust.** Every supported pattern has a complete virtual machine (VM) program. Optional search optimizations may narrow candidate positions or handle a proven subset directly. Choose before yielding results or invoking callbacks. Propagate execution failures without replay.
+
+During development, mark valid but unimplemented features explicitly in test reports. They block compatibility sign-off. An unsupported feature must never masquerade as invalid syntax, an ordinary miss or a successful run through a different engine.
+
+### Backtracking virtual machine
+
+Use an iterative interpreter with an explicit stack. Each choice point records the next instruction, subject position and checkpoints for restoring captures and repeat state. On failure, undo changes since that checkpoint and resume the next alternative. Keep the original window and current candidate start distinct.
+
+| Instruction family | Required behavior |
+| --- | --- |
+| Literal, class, dot, anchor | Consume input in the subject's units or inspect a boundary without consuming it. |
+| Branch, jump, repeat | Try alternatives in source order. Reverse repeat priority for lazy quantifiers. Guard zero-progress loops without discarding consuming alternatives. |
+| Open and close capture | Record spans and the last group closed. Restore both when a branch fails. |
+| Backreference, conditional | Read the current branch's capture state. Distinguish an empty capture from an absent one. |
+| Lookaround | Enter an assertion frame. Resolve it atomically and resume at the outer cursor. |
+| Atomic group, possessive repeat | Discard internal choices on success while preserving choices made before entry. |
+| Accept | Apply the operation's end and empty-match constraints only at the top level. If acceptance fails, try remaining choices at this candidate. |
+
+For example, `fullmatch("a|ab", "ab")` first reaches acceptance after `a`. The subject has a remaining character, so the VM retries `ab` at the original start and succeeds. The same program returns `a` for `match`.
+
+### Nested assertions and rollback
+
+Each assertion frame saves its return instruction, outer cursor, choice stack depth, repeat state and capture log position. Use the VM stack for nested assertions so nesting does not consume the native call stack.
+
+1. Start lookahead at the current cursor. For lookbehind, subtract its fixed width in subject units. Insufficient preceding input makes the inner pattern fail. The original subject prefix remains visible before `pos`.
+2. Resolve the inner pattern independently of the outer `fullmatch` end condition and empty-match guard. Try inner alternatives until the first success or until the frame exhausts its choices.
+3. Restore the outer cursor and repeat state. Discard every choice created inside the assertion. A successful positive assertion keeps its captures and `lastindex` in the outer undo log. A failed positive assertion and both outcomes of a negative assertion restore the entry captures. Invert the inner result for a negative assertion.
+4. If a later instruction fails, an older outer choice can undo those retained captures. It cannot retry alternatives inside a completed assertion. For example, `fullmatch(r"(?=(a|ab))\1", "ab")` fails because the lookahead committed to `a`.
+
+Apply the same choice stack boundary to atomic groups and possessive repeats, retaining the consumed input on success. For nullable repeats, honor mandatory iterations before suppressing another zero-progress iteration at the same position. Preserve remaining alternatives that can consume input.
+
+### Optimize one behavior at a time
+
+Start with a direct literal search and a required-prefix scan. For `BUG-[0-9]+`, scan for `BUG-` and let the VM verify the digits at each candidate. On failure, resume at the next possible start, including overlapping prefixes. For `BUG-|FIX-` neither prefix alone is safe. Disable the optimization when flags, locale or case folding invalidate the proof.
+
+If profiles show repeated backtracking dominates regular patterns, evaluate a project-owned ordered finite automaton over the same intermediate representation. Admit a pattern only when the automaton preserves branch priority, captures and empty-match behavior for the requested operation. Keep the VM available for every case, including backreferences and conditionals. The [verification rules](#7-verification-and-release-gates) apply to each optimization.
 
 ## 3. Python behavior that constrains the implementation
 
 ### Search windows and offsets
 
-- **`search`** returns the first permitted match at or after `pos`. **`match`** must start at `pos`. **`fullmatch`** must consume the entire window. Enforce the end condition during matching. Checking the first search result afterward would reject `fullmatch("a|ab", "ab")`.
-- Preserve the subject before `pos` for anchors, boundaries and lookbehind. Treat `endpos` as the effective end. Slicing away the prefix changes the meaning of `^`. Keep non-default bounds on Python until normalization, clipping and reversed ranges pass tests.
-- For `str`, report Python code-point indices. Rust supplies UTF-8 byte offsets. ASCII offsets coincide. For non-ASCII text, translate sorted endpoints in one forward scan or retain a monotonic cursor across matches. Repeatedly counting from the start can turn dense matches into quadratic work.
-- Preserve original `string`, `pos` and `endpos` on each match. For `bytes`, offsets are byte indices. Route mutable buffers, memory views, subclasses and mixed types to CPython for its buffer and error semantics.
-- Python strings can contain lone surrogates. If [UTF-8 extraction](https://docs.python.org/3.14/c-api/unicode.html#c.PyUnicode_AsUTF8AndSize) fails for that reason, use CPython with the original string. Propagate unrelated failures such as `MemoryError`.
+- `search` tries candidate starts in order from `pos`. `match` starts only at `pos`. `fullmatch` must also reach `endpos`. Normalize and clip bounds as the host does, including reversed windows. Preserve the prefix before `pos` for anchors, word boundaries and lookbehind.
+- Represent text as a sequence of Python code points. Use an ASCII view when possible and a code-point buffer for the general case. A `u32` can represent lone surrogates that Rust `char` and [strict UTF-8 extraction](https://docs.python.org/3.14/c-api/unicode.html#c.PyUnicode_AsUTF8AndSize) cannot. Apply the same rule to patterns and replacement text. Keep public offsets in code points throughout.
+- Read binary subjects as bytes, including invalid UTF-8. Hold the buffer export while an iterator needs it so resizing a `bytearray` raises `BufferError`. A standalone match stores spans and the subject, releasing the search export so later group reads can observe mutations and clip to the current length. Test mutation during callbacks and iteration. Never hold a Rust slice into mutable storage across a Python call.
+- Retain the original subject, normalized `pos` and `endpos` on each match. Test subclasses, mixed types and error ordering at the binding boundary.
 
 ### Flags and syntax
 
-Re-export the host's `RegexFlag`, constants and aliases. Let Python resolve defaults, scoped overrides and invalid combinations. These cases must stay on Python until equivalent handling is demonstrated.
+Expose a compatible `RegexFlag`, constants and aliases. Resolve defaults, scoped overrides and invalid combinations in Rust. Select Unicode data by interpreter profile and verify the tables against the target runtime. Isolate locale-sensitive byte classification behind a match-time interface.
 
 | Feature | Regression case |
 | --- | --- |
@@ -96,68 +163,106 @@ Re-export the host's `RegexFlag`, constants and aliases. Let Python resolve defa
 | `IGNORECASE` | Check `[a-z]` against `İ`, `ı`, `ſ` and `K`, with and without `ASCII`. |
 | `MULTILINE`, `DOTALL` | Check `$` before a final newline, `^` at nonzero offsets and `.` across newlines. |
 | `VERBOSE`, scoped flags | Preserve whitespace inside `[ a]`, escaped comments and local changes such as `(?i:a)b`. |
-| `DEBUG` | Preserve compiler output on every invocation. Bypass the package cache. |
+| `DEBUG` | Bypass the cache. Render the target CPython version's parse tree and disassembly on every invocation, including repeated compilation. |
 | Advanced syntax | Test lookarounds, named backreferences, conditionals, atomic groups and possessive quantifiers independently. |
+
+### Versioned Unicode data
+
+Generate immutable tables offline from the [Unicode Character Database](https://www.unicode.org/reports/tr44/). Record the release, source URLs and checksums in a manifest. The runtime selects a bundled profile and requires no downloads. Verify each mapping against the pinned interpreter's `unicodedata.unidata_version` in CI.
+
+| CPython | 3.11 | 3.12 | 3.13 | 3.14 | 3.15 |
+| --- | --- | --- | --- | --- | --- |
+| Unicode database | 14.0.0 | 15.0.0 | 15.1.0 | 16.0.0 | 17.0.0 |
+
+- Generate character categories, numeric properties, whitespace, identifier properties, simple case mappings and Unicode names, including aliases and algorithmic names. Derive `\d` from decimal digits, `\w` from Python alphanumeric characters plus underscore, and `\s` from Python whitespace rules.
+- Model the target version's [extra case equivalences](https://raw.githubusercontent.com/python/cpython/3.14/Lib/re/_casefix.py) for case-insensitive literals and sets. Check backreferences separately. Full case folding can expand a single character into multiple code points and would change match lengths.
+- Regenerate twice and compare outputs. Check every code point against the pinned interpreter's `isdecimal`, `isalnum` and `isspace` predicates. Compare named escapes, case pairs, boundary cases and characters that changed between profiles against stdlib `re`. Keep ASCII and locale-dependent byte behavior separate.
 
 ### Patterns, matches and captures
 
-Both backends return the package's `Pattern` and `Match` wrappers. A pattern holds the canonical Python pattern and optional Rust plan. A match owns its parent and subject, plus either a native match or Rust spans. Preserve `m.re is pattern` and `m.string is subject` on both paths, including callable replacements.
+The bindings expose `Pattern` and `Match` objects. A pattern owns its original source and compiled Rust program. A match owns its parent, subject, finalized spans and capture completion metadata. Preserve `m.re is pattern` and `m.string is subject`, including for callable replacements.
 
 - Expose `pattern`, effective `flags`, `groups` and read-only `groupindex`. Exercise copying, pickling of patterns, generic aliases, representation and equality against the host.
 - Support `group`, indexing, `groups(default)`, `groupdict(default)`, `start`, `end`, `span`, `regs`, `lastindex`, `lastgroup` and `expand`. Materialize substrings on demand.
 - Keep an unmatched capture distinct from a matched empty string. An unmatched capture has span `(-1, -1)` and defaults to `None` in `group()`. The same capture contributes an empty string to `findall` and `None` to `split`. Check all three `findall` result shapes using whole matches for zero groups, individual captures for one group and tuples for multiple groups.
-- `lastindex` reflects capture completion order. In `((a)(b))` the outer group closes last. Final offsets alone cannot reliably recover that order. Keep captures on Python until the backend supplies sufficient information.
+- `lastindex` reflects capture completion order. In `((a)(b))` the outer group closes last. Final offsets alone cannot reliably recover that order. Update `lastindex` on each group close and restore its prior value on backtracking.
 
 ### Empty matches and replacements
 
-After an empty match at offset `i`, suppress only another empty match at `i`. A consuming alternative may still start there. After a consuming match, an empty match at its endpoint is legal. Advancing unconditionally skips results. Delegate the entire iteration for nullable patterns until a native cursor can enforce [Python's iteration rules](https://docs.python.org/3.14/library/re.html#re.finditer).
+After an empty match at offset `i`, suppress only another empty match at `i`. A consuming alternative may still start there. After a consuming match, an empty match at its endpoint is legal. Advancing unconditionally skips results. Implement [Python’s iteration rules](https://docs.python.org/3.14/library/re.html#re.finditer) once in the Rust cursor shared by `finditer`, `findall`, `split`, `sub` and `subn`. Keep the last emitted slice boundary separate from the next search position.
 
-Use the canonical pattern for `split`, `sub` and `subn` initially. For callable replacements, adapt each native match to the package wrapper and propagate exceptions immediately. For a Rust-backed match, implement `expand` by recovering the equivalent native match at its start with the original effective end, verifying its spans, then calling native `expand`. Restrict this replay to the initial context-free, nonempty subset.
+Parse replacement templates in Rust before searching, including when the subject has no match. Share the expansion logic across `sub`, `subn` and `Match.expand`, reading saved captures directly. Test `count`, `maxsplit` and captured delimiters.
 
-A future template parser must validate even when no match occurs. Distinguish `\20` from `\g<2>0`, check octal ranges, preserve literal dollar signs and test invalid group names, unknown escapes, unmatched captures and bytes templates. Keep replacement parsing separate from pattern parsing.
+For callable replacements, preserve [CPython's evaluation order](https://raw.githubusercontent.com/python/cpython/3.14/Modules/_sre/sre.c). Invoke Python exactly once per selected match, in order. Propagate a raised exception immediately. A returned `None` removes the match and still increments the substitution count. Retain other returned objects alongside unmatched slices until the final text or bytes join. Defer result-type errors to that join so later callbacks still run and their exceptions take precedence. Never coerce a result to text or replay a callback.
+
+Distinguish `\20` from `\g<2>0`, check octal ranges, preserve literal dollar signs and test invalid group names, unknown escapes, unmatched captures and bytes templates. Keep replacement parsing separate from pattern parsing.
 
 ### Errors and warnings
 
-Reuse the host's exception classes. Compare exception type, `args`, message, `msg`, `pattern`, `pos`, `lineno` and `colno` where present. Check warning category, text, count and caller location. Include invalid syntax, incompatible flags, mixed subject types, out-of-range groups and invalid replacement templates. Preserve when an error occurs, including iterator construction versus consumption.
+Map Rust diagnostics to the target version's Python exception types and aliases at the binding boundary. Compare exception type, `args`, message, `msg`, `pattern`, `pos`, `lineno` and `colno` where present. Check warning category, text, count and caller location. Include invalid syntax, incompatible flags, mixed subject types, out-of-range groups and invalid replacement templates. Preserve when an error occurs, including iterator construction versus consumption.
 
 ## 4. Resource use and concurrency
 
-**Limits of the speed guarantee.** A single [Rust regex search](https://docs.rs/regex/latest/regex/#iterating-over-matches) has worst-case cost `O(m × n)` for expanded pattern size `m` and subject length in bytes `n`. Repeated searches can cost `O(m × n²)`. [Backtracking](https://docs.rs/fancy-regex/latest/fancy_regex/) can take exponential time. The compatibility API offers no universal time bound or protection against pathological inputs.
+**Worst-case behavior.** A backtracking VM can take exponential time. An explicit stack protects the native call stack but consumes heap memory. Prefix scanning can reduce candidate starts without improving the worst case. Publish bounds only for algorithms and operations that have been analyzed, including repeated searches.
 
-- **Compilation.** Bound native program size and cache memory. An over-budget plan uses the validated Python pattern. Keep a distinct reason for this decision so benchmarks show when the workload leaves Rust.
-- **Caching.** Start with a per-interpreter LRU of at most 512 plans, keyed by exact source type, value and requested flags. Cache Python-only plans too. Bypass unusual argument types and debug mode. `purge()` clears package caches and calls the host's `re.purge()`, which also affects other users of that module. Existing patterns and matches remain valid.
-- **Ownership.** Keep Python owners alive for every borrowed buffer. Never retain a borrowed Rust slice in an escaping match or iterator. Measure cold UTF-8 conversion separately from reuse of an existing representation.
-- **Parallelism.** Start attached to Python. Benchmark [PyO3 detachment](https://pyo3.rs/main/parallelism) only for pure Rust work on data safe to access while detached. Evaluate 4 KiB as a candidate threshold. Reattach before creating Python objects, invoking callbacks or raising exceptions. Hold no cache lock across Python calls, object destruction or matching.
+- **Resource handling.** Check arithmetic for widths, repeat counts and buffer sizes. Bound parser recursion and use fallible allocation for growing VM state. If an optional accelerator exceeds its budget, discard it before execution and use the VM. Propagate allocation failures and interrupts. Test expensive cases in isolated processes with timeouts.
+- **Caching.** Start with a per-interpreter LRU of up to 512 programs keyed by exact source type, value, requested flags and profile. Bypass unusual argument types and debug mode. `purge()` clears package program and template caches. Existing matches, patterns and unrelated stdlib caches remain valid.
+- **Ownership.** Keep Python owners alive for borrowed data. Never retain a borrowed Rust slice in an escaping match or iterator. Measure text conversion and copying separately from execution.
+- **Parallelism.** Start attached to Python. Benchmark [PyO3 detachment](https://pyo3.rs/main/parallelism) for pure Rust work on owned or safely shared immutable data. Check for interrupts during long searches. Reattach before creating Python objects, invoking callbacks or raising exceptions. Hold no cache lock across Python calls, object destruction or matching.
 
 ## 5. Proposed repository layout
 
-Use maturin to build a mixed Python and Rust package. Keep dispatch visible in Python and restrict the extension to recognition, compilation, matching and offset conversion. Pin tested build dependencies in project metadata and lockfiles when scaffolding.
+Use a Cargo workspace to enforce the [component boundaries](#component-boundaries). Pin tested dependencies when scaffolding. Expose compilation, operations, opaque programs, result types and host interfaces from the core. Keep the syntax tree, instructions, planner and VM state private. The binding crate constructs the adapters and passes them to core operations.
 
 ```text
 .
-├── Cargo.toml                 # PyO3 and regex, experimental fancy-regex feature
+├── Cargo.toml                 # Workspace and shared build settings
 ├── pyproject.toml             # maturin, module-name = "rust_re._native"
+├── tools/unicode/             # Pinned UCD manifest and deterministic generator
+├── crates/
+│   ├── core/src/
+│   │   ├── lib.rs             # Public core API and opaque program handle
+│   │   ├── parser.rs          # Python grammar, flags and source diagnostics
+│   │   ├── analysis.rs        # Width, nullability and required prefixes
+│   │   ├── compiler.rs        # Instruction generation and program metadata
+│   │   ├── planner.rs         # Eligibility checks and matcher construction
+│   │   ├── matcher.rs         # Matcher, Request, MatchRecord and MatchError
+│   │   ├── interrupts.rs      # InterruptCheck contract
+│   │   ├── vm.rs              # Choices, repeats, assertions and captures
+│   │   ├── subject.rs         # Code-point and byte readers
+│   │   ├── profile.rs         # Version rules and character data
+│   │   ├── unicode/           # Generated tables for each supported profile
+│   │   ├── debug.rs           # Version-specific CPython debug formatting
+│   │   ├── cursor.rs          # Search windows and empty-match progression
+│   │   ├── operations.rs      # Search, iteration, split and output sequencing
+│   │   ├── replace.rs         # Template parsing and expansion
+│   │   └── optimize.rs        # Optional literal and prefix search
+│   └── bindings/src/
+│       ├── lib.rs             # PyO3 module and adapter construction
+│       ├── api.rs             # Arguments, result conversion and diagnostics
+│       ├── cache.rs           # Interpreter-local program and template caches
+│       ├── host.rs            # Subject owners, locale data and interrupt checks
+│       ├── objects.rs         # Pattern, Match and iterator types
+│       ├── scanner.rs         # Scanner and Pattern.scanner adapters
+│       └── callbacks.rs       # Python replacement calls and result assembly
 ├── python/rust_re/
-│   ├── __init__.py            # Public exports and version-specific signatures
-│   ├── __init__.pyi           # Type stubs
-│   ├── _dispatch.py           # Host validation, cache and per-call routing
-│   └── _objects.py            # Pattern, Match and iterator adapters
-├── src/
-│   ├── lib.rs                 # PyO3 boundary
-│   ├── plan.rs                # Grammar recognition and bounded compilation
-│   ├── engine.rs              # Text and bytes execution
-│   └── offsets.rs             # Byte and code-point conversion
+│   ├── __init__.py            # Public exports and version-specific aliases
+│   └── __init__.pyi           # Type stubs
 ├── tests/
+│   ├── cpython/
+│   │   ├── versions.toml      # CPython patch versions and source revisions
+│   │   ├── run_suite.py       # Run official test_re against re or rust_re
+│   │   ├── report.py          # Per-version results and regression dashboard
+│   │   └── exclusions.toml    # Reviewed implementation-only tests by version
 │   ├── test_contract.py       # Fixed public API examples
 │   ├── test_differential.py   # Generated comparisons with the host
-│   ├── test_routing.py        # Assert which backend executed
-│   └── cpython/               # Version-matched test_re adapter and exclusions
+│   └── test_routing.py        # Compare VM and optimized execution
 └── benchmarks/                # Reproducible workloads and baseline reports
 ```
 
 ## 6. Executable compatibility examples
 
-Run this block once with the standard library and again with `import rust_re as re` when the package exists. These cases exercise behavior that a successful compilation alone cannot establish.
+These examples supplement the official suite. Run this block once with the standard library and again with `import rust_re as re` when the package exists.
 
 ```python
 import re
@@ -168,6 +273,20 @@ assert re.compile("^a").search("ba", 1) is None
 assert re.compile("a$").search("ab", 0, 1).span() == (0, 1)
 assert re.compile("(?<=b)a").search("ba", 1).span() == (1, 2)
 assert re.fullmatch("a|ab", "ab").span() == (0, 2)
+
+# A failed alternative must restore captures. A failed prefix may overlap a hit.
+assert re.fullmatch(r"(?:(a)b|a)c", "ac").groups() == (None,)
+assert re.search(r"aba[0-9]+", "ababa42").span() == (2, 7)
+assert re.fullmatch(r"(?>a|ab)c", "abc") is None
+assert re.fullmatch(r"(ab)\1", "abab").group(1) == "ab"
+
+# Assertion success is local and atomic. Outer backtracking undoes its captures.
+assert re.fullmatch(r"a(?=b)b", "ab") is not None
+assert re.fullmatch(r"(?=(a|ab))\1", "ab") is None
+assert re.fullmatch(r"(?=(ab|a))\1", "ab").group(1) == "ab"
+assert re.fullmatch(r"(?:(?=(a))b|a)", "a").groups() == (None,)
+assert re.fullmatch(r"(?!(a)b)a", "a").groups() == (None,)
+assert re.fullmatch(r"(?=(?=(a)))\1", "a").group(1) == "a"
 
 # An empty match can precede or follow a consuming match at the same boundary.
 assert [m.span() for m in re.finditer(r"|a", "a")] == [(0, 0), (0, 1), (1, 1)]
@@ -200,6 +319,28 @@ def replace(match):
 assert p.sub(replace, "1a23") == "#a#"
 assert seen == [(0, 1), (2, 4)]
 
+# A callback can delete a match. A bad return type is detected at the join.
+assert re.subn("a", lambda m: None, "aa") == ("", 2)
+assert re.subn(b"a", lambda m: None, b"aa") == (b"", 2)
+
+for data in ("aa", b"aa"):
+    for fail_later in (False, True):
+        calls = []
+
+        def invalid_result(match):
+            calls.append(match.start())
+            if fail_later and len(calls) == 2:
+                raise RuntimeError("second callback")
+            return 42
+
+        try:
+            re.sub(data[:1], invalid_result, data)
+        except (TypeError, RuntimeError) as exc:
+            assert type(exc) is (RuntimeError if fail_later else TypeError)
+            assert calls == [0, 1]
+        else:
+            raise AssertionError("invalid callback result accepted")
+
 # Invalid replacements raise even on a miss.
 try:
     re.sub(r"a", r"\g<2>", "bbb")
@@ -217,16 +358,57 @@ if sys.version_info >= (3, 15):
 
 ## 7. Verification and release gates
 
-### Prove parity and routing independently
+### Primary compatibility gate — official CPython tests
 
-1. Run the examples and the host's matching [CPython `test_re` suite](https://github.com/python/cpython/blob/3.14/Lib/test/test_re.py) in isolated processes. Pin the source revision for each interpreter. Redirect the suite's imports explicitly and verify the module under test. Keep the host reference untouched. Record exclusions for private internals with the test name and reason.
-2. Generate valid and invalid patterns, subjects, flags, bounds and replacements with a reproducible seed. Compare values, types, spans, metadata, warnings, exceptions and callback traces. Save minimized failures as deterministic fixtures.
-3. Run the same eligible cases with automatic dispatch, forced Python and forced Rust. Forced Rust must fail the test on fallback. Assert the fallback reason for ineligible cases. Exercise cache eviction, `purge()`, concurrent use and callbacks that re-enter the module.
-4. Test the installed release wheel from outside the source tree. Record Python patch version, platform, Rust toolchain, dependency lockfile and enabled features. Block release on any unexplained public API difference or unexpected route.
+From phase 2 onward, run one required CI job per supported minor version on every pull request and release. The upstream suites for [3.11](https://github.com/python/cpython/blob/3.11/Lib/test/test_re.py), [3.12](https://github.com/python/cpython/blob/3.12/Lib/test/test_re.py), [3.13](https://github.com/python/cpython/blob/3.13/Lib/test/test_re.py), [3.14](https://github.com/python/cpython/blob/3.14/Lib/test/test_re.py) and [3.15](https://github.com/python/cpython/blob/v3.15.0/Lib/test/test_re.py) evolve independently. Use the following procedure for each job.
+
+1. **Pin the inputs.** Record the interpreter's exact patch version and matching CPython release commit in `tests/cpython/versions.toml`. Load `Lib/test` from that commit, including `test.support` and `test.re_tests`, even when the interpreter distribution omits the test package. Expose only the pinned `test` package to the runner so the rest of the standard library comes from the installed interpreter. Verify the loaded source paths.
+2. **Establish a baseline.** Run the unmodified `test.test_re` with `unittest` against stdlib `re`. Capture test IDs, outcomes and skip reasons. Fail the job if the suite is missing, collects no tests or fails on the reference interpreter.
+3. **Exercise the installed wheel.** In a fresh process outside the source tree, redirect the suite's `import re` and public `from re import …` bindings to `rust_re` before executing the test module. Preserve assertions, fixtures, source locations and test IDs. Leave `sys.modules["re"]` and test helpers bound to stdlib `re`. Check the wheel path, verify redirected bindings and trace an actual test call into the package.
+4. **Compare by test ID.** Pair each result with its stdlib baseline on the same runner and preserve upstream platform and resource skips with reasons. Reject missing IDs, unexpected skips, collection errors, crashes, timeouts and accidental use of the host engine at every phase. Apply the stage-specific criteria below to package failures.
+
+### Suite adapter requirements
+
+- **Collection.** Audit imports and module-level decorators on every pin. The suite imports `Scanner` directly even though `re.__all__` omits it. Bind it explicitly to `rust_re.Scanner`. Provide the types needed at import time, including `Pattern`. During development, unfinished operations raise a recognizable unsupported-feature error when called. Keep those tests in the results and remove all placeholders before release.
+- **Scanner behavior.** Implement `Pattern.scanner(string, pos, endpos)` over the Rust cursor, including its `pattern` attribute and sequential `match` and `search` methods. Build `Scanner.scan` on top, preserving rule order, action callbacks, ignored tokens and the unmatched remainder. Test both direct imports and the suite's mixed keyword-argument cases.
+- **Private imports.** Inventory dependencies such as `re._constants.MAXGROUPS`, `re._compile` and `_sre` per revision. Allow reference constants and import-only checks in the runner. Never route a package operation through a host helper. For mixed tests, retain the public assertions and verify that pickling reconstructs a package pattern. Keep excluded IDs visible in the report with a version and rationale. Only implementation-specific checks qualify for exclusion. Never exclude a public mismatch or count a host-only test as a package pass.
+- **Debug output.** The official `DebugTests` compare exact opcode names, offsets and formatting. Generate this display from the Rust compiler's intermediate representation using a version-specific formatter. Keep the execution bytecode independent. Require exact output on repeated calls and verify that debug compilation bypasses caches.
+
+### Development and release criteria
+
+| Stage | Required result |
+| --- | --- |
+| Phase 1 | Build, install and import a wheel on all five runtimes. Run the standalone Rust tests. |
+| Phase 2 | Establish the first reviewed per-version report. Demonstrate that a deliberately broken package call is detected. Record incomplete cases by ID and planned phase. |
+| Phases 3–10 | Compare with the target branch on identical pins. Every previously passing applicable test must still pass. Reject newly failing or unsupported IDs. Review changes to exclusions separately. At each phase boundary, require its fixtures to pass and close the cases assigned to it. |
+| Phase 11 | Require the baseline Rust VM to pass every applicable test on all five runtimes. No outstanding failures, unsupported features or package-only skips. |
+| Phase 12 and releases | Repeat full parity checks on the baseline VM and default optimized wheels. Require the supplemental tests and performance and memory limits below. |
+
+Publish a dashboard per Python version showing collected IDs, passes, failures, unsupported features, upstream skips, reviewed exclusions and regressions since the previous commit. Count each test in one outcome category and list regressions separately with the previous and current outcomes. Show the passing fraction over applicable baseline passes. Compare against the target branch as well so a regression cannot become the new reference within a pull request.
+
+Archive machine-readable results, subtest details, exclusion reasons, Python patch version, CPython commit, platform, wheel, Rust toolchain, lockfile and enabled features. When a pin changes, run both revisions on the target branch, review added or removed tests and establish a same-pin comparison before merging. Require all five reports before release.
+
+### Supplemental tests for parity and routing
+
+- Run the examples in section 6 and generate valid and invalid patterns, subjects, flags, bounds and replacements with a reproducible seed. Compare values, types, spans, metadata, warnings, exceptions and callback traces. Save minimized failures as deterministic fixtures.
+- Run the official cases against the baseline VM as well as the default build when adding an optimization. For eligible generated cases, force the optimization and fail if it silently takes the baseline path. Check that ineligible inputs stay on the VM. Exercise cache eviction, `purge()`, concurrent use and callbacks that re-enter the module.
+- Test the core independently with `cargo test`. Include malformed patterns, deep nesting, rollback of captures, zero-progress repeats and overlapping literal prefixes. Fuzz the parser and VM with bounded inputs. In an isolated wheel test, make calls to stdlib regex compilation and matching fail during representative package operations to detect accidental delegation.
+
+### Architecture checks
+
+Run these checks in CI as the relevant components land. They complement the official suite by checking which code executed and which state it could access.
+
+| Boundary | Test | Failure condition |
+| --- | --- | --- |
+| Workspace | Run `cargo test -p rust-re-core` without Python. Inspect the resolved core dependency graph with `cargo tree -p rust-re-core`, including build dependencies. | Core requires Python, the binding crate, PyO3 or another regex engine. |
+| Compiler | Feed analyzed fixtures directly to the emitter and check the resulting instructions and diagnostics. | Emission requires Python objects, an interpreter cache or a live matcher. |
+| Cursor | Script the matches for `finditer(r"\|a", "a")` with a test matcher. Inspect each request and inject an error on a separate run. | The cursor skips the consuming alternative at offset zero, repeats an empty match or retries an error. |
+| Matcher | Use one Rust contract suite for the VM and every eligible optimized matcher. Check all modes, windows, misses, empty-match restrictions, capture spans and `lastindex`. | Results differ, a forced route silently uses another implementation or an injected interrupt becomes a miss. |
+| Bindings | Re-enter a cached pattern from a replacement callback, purge the cache and raise from the callback. | The outer cursor changes unexpectedly, a callback runs twice, a lock blocks re-entry or the original exception is lost. |
 
 ### Measure the whole Python call
 
-Use `pytest-benchmark` or an equivalent repeatable harness. Compare host `re`, forced Python wrappers and automatic dispatch on the same machine. Validate outputs before timing. Report backend counts separately with instrumentation disabled during timing.
+Use `pytest-benchmark` or an equivalent repeatable harness. Compare host `re`, the baseline Rust VM and default Rust execution on the same machine. Validate outputs before timing. Report optimization counts separately with instrumentation disabled during timing.
 
 | Dimension | Required cases |
 | --- | --- |
@@ -236,15 +418,36 @@ Use `pytest-benchmark` or an equivalent repeatable harness. Compare host `re`, f
 | API cost | Search only, reading groups and spans, fully consumed iterators, substitution callbacks |
 | Concurrency | One and multiple threads, shared and independent compiled patterns |
 
-**Proposed promotion rule.** For each candidate route, preselect a representative workload and record its baseline. Require at least a 10% median improvement over stdlib on that workload and no more than a 5% median regression on its short-input controls across three independent runs. Report spread, peak memory and cold compile cost separately. If noise obscures the decision, repeat on a stable runner. Keep routes that miss the target disabled or narrow their eligibility. Require at least one enabled Rust route to ship an accelerated release.
+### Performance and memory budgets
 
-## 8. Delivery sequence
+The following budgets are proposed targets. Establish the first measurements in phase 5. Freeze the fixtures, runner configuration and thresholds before phase 12. Publish all results, including misses. Changes to the budgets require a documented rationale and a new comparison on the same fixtures.
+
+Use a dedicated runner for each interpreter comparison. Run three independent rounds per implementation with warmup and identical inputs. For each implementation take the median of its three round medians, then divide the candidate time by the reference time. Record dispersion and rerun noisy comparisons before making a release decision.
+
+| Decision | Proposed pass condition |
+| --- | --- |
+| Enable an optimization | Reduce median time by at least 10% against the unoptimized VM on its declared workload. No more than 5% slowdown against that VM on any 32 B control. Otherwise disable it or narrow its scope. |
+| Release throughput | For each Python version, require a geometric mean of package / stdlib elapsed-time ratios at most 0.90 across the fixed large-input cases. No individual case may exceed 1.20. |
+| Release latency | On each 32 B precompiled control, median package time must be at most 1.05 times stdlib time. Report cold compilation and cache churn separately. |
+| Release memory | In fresh, matched processes, peak resident memory per fixed case must be at most 1.25 times the stdlib peak plus 8 MiB. Include a cache-churn run with 2,048 distinct short patterns. Require no outstanding buffer exports after all iterators and matches are released. |
+
+The fixed cases use precompiled `BUG-[0-9]+` searches with a late hit or a miss, and fully consumed `[0-9]+` iteration over repeated log records. Run each on 1 MiB ASCII, multibyte text and raw bytes, with matching 32 B controls. Size text fixtures by UTF-8 length and record code-point counts. Check results before timing. Apply the release budgets to default wheels even if no optimization qualifies.
+
+## 8. Twelve-phase implementation plan
 
 | Phase | Deliverable | Exit condition |
 | --- | --- | --- |
-| 1. Reference behavior | Build the mixed package, Python wrappers, diagnostics and test adapter. Delegate matching to CPython. | A wheel passes the public contract on each target runtime. Identify any wrapper incompatibilities before adding acceleration. |
-| 2. Text search | Implement the grammar, plan cache, Rust `search`, `match` and `fullmatch`, and offset mapping. | Forced Rust passes eligible text cases. Unsupported patterns and bounds take the expected Python route. Benchmark each operation. |
-| 3. Iteration and bytes | Add nonempty `finditer` and `findall`, then independent byte plans. | Verify complete iterator consumption, subject lifetimes, multibyte offsets and invalid UTF-8. Apply the promotion rule per route. |
-| 4. Release | Run the version matrix, publish benchmark methodology and document limitations. | All advertised wheels pass section 7. Report which operations actually ran in Rust. |
+| 1. Workspace and CI | Create the Cargo workspace, standalone Rust core, PyO3 bindings, maturin build and five-version CI matrix. | The dependency check passes, core tests run without Python and each installed wheel imports outside the checkout. |
+| 2. CPython harness | Pin official suites and helpers. Build the adapter, collection interface, exclusion register and dashboard. | Collect the same IDs as the host on all five versions. Detect a deliberate package failure and approve the initial baseline. |
+| 3. Tokenizer and parser | Parse text and bytes with original offsets, escapes, groups, scoped flags and version rules. | Syntax fixtures verify trees, group numbering, invalid syntax, warning locations and exception attributes. |
+| 4. Intermediate representation and compiler | Analyze widths, nullability and prefixes. Lower to instructions with counters, source spans and debug metadata. | Validate jump targets, overflow behavior and fixed-width lookbehind. Large counted repeats compile without expanding every iteration. |
+| 5. Basic VM and literals | Implement the matcher contract, VM, interrupt adapter, subject readers and minimal pattern and match objects. | Literal searches, anchored matches and full matches pass on text and bytes. Inject an interrupt and verify propagation. Record initial timing and memory baselines. |
+| 6. Branches, repeats and captures | Add classes, ordered alternation, greedy and lazy repeats, capture logs and rollback. | Pass the opening example, alternative retry, nested capture, unmatched group and zero-progress repeat fixtures. |
+| 7. Advanced syntax | Implement nested assertions, backreferences, conditionals, atomic groups and possessive repeats. | Verify assertion commitment, outer rollback and atomic boundaries using the section 6 examples and targeted official tests. |
+| 8. Unicode, bytes and locale | Generate versioned tables. Complete case handling, named escapes, bytes-like inputs and match-time locale behavior. | Reproduce the tables, pass the profile checks and verify lone surrogates, invalid UTF-8, buffer lifetime and locale changes. |
+| 9. Iteration and splitting | Share the cursor across `finditer`, `findall`, `split`, `Pattern.scanner` and `Scanner`. | Test the cursor with a scripted matcher. Check adjacent empty and consuming matches, captured delimiters, scanner actions, mutation and buffer release. |
+| 10. Replacements | Implement template parsing, `expand`, `sub`, `subn` and callable replacements. | Pass text and bytes cases for invalid templates on misses, deletion, callback order, deferred type errors, exceptions and re-entry. |
+| 11. API parity and robustness | Finish exports, signatures, errors, warnings, debug formatting, object protocols and caching. Fuzz the parser and VM and check memory and interrupts. | Baseline VM passes the full applicable matrix. No placeholders, unresolved crashes, leaked buffers or unexplained parity failures remain. |
+| 12. Optimization and release | Register literal and prefix scans in the planner. Enable only qualifying optimizations and publish results and limitations. | Each matcher passes the shared contract tests. VM and default execution pass section 7 on all target versions. Default wheels meet release timing and memory budgets. |
 
-After release, evaluate captures, nullable iteration, native replacement parsing and Tier 2 independently. Consider `findall_many` and `sub_many` only when profiling shows that crossing the Python boundary dominates the workload.
+Consider `findall_many` and `sub_many` only when profiling shows that crossing the Python boundary dominates the workload.
