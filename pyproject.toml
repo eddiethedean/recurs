@@ -12,7 +12,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 
 [project.urls]
-Repository = "https://github.com/eddiethedean/re-rs"
+Repository = "https://github.com/eddiethedean/recurs"
 
 [tool.maturin]
 manifest-path = "crates/bindings/Cargo.toml"
