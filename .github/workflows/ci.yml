@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   core:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: cargo fmt --all --check
@@ -21,7 +21,7 @@ jobs:
           if grep -E '^(pyo3|rust-re-bindings|regex|fancy-regex|rustpython-sre)' deps.txt; then exit 1; fi
 
   compatibility:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
