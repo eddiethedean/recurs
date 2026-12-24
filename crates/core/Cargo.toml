@@ -1,0 +1,8 @@
+[package]
+name = "rust-re-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Interpreter-independent core for rust-re (0.1 compatibility profile preview)"
+readme = "../../README.md"

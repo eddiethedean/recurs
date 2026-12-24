@@ -1,0 +1,73 @@
+name: Compatibility
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --all --check
+      - run: cargo test --locked -p rust-re-core
+      - name: Enforce standalone core
+        run: |
+          cargo tree --locked -p rust-re-core --edges normal,build,dev --prefix none > deps.txt
+          if grep -E '^(pyo3|rust-re-bindings|regex|fancy-regex|rustpython-sre)' deps.txt; then exit 1; fi
+
+  compatibility:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11.14', '3.12.13', '3.13.11', '3.14.10', '3.15.0']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build and install release wheel
+        run: |
+          python -m pip install maturin==1.14.1
+          maturin build --locked --release --compatibility pypi -i python
+          python -m pip install --no-deps target/wheels/*.whl
+      - run: python tests/cpython/test_harness.py
+      - name: Compare pinned host and wheel suites
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            BASE=$(git describe --tags --match 'v[0-9]*.[0-9]*.[0-9]*' --abbrev=0 HEAD^ 2>/dev/null || true)
+          fi
+          if [[ -n "$BASE" ]] && git cat-file -e "$BASE:tests/cpython/baseline.json" 2>/dev/null; then
+            git show "$BASE:tests/cpython/baseline.json" > target/base.json
+            args+=(target/base.json)
+          fi
+          python tests/cpython/run_suite.py "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: release-wheel-${{ matrix.python }}
+          path: target/wheels/*.whl
+          if-no-files-found: error
+      - if: always()
+        run: |
+          if test -f target/reports/${{ matrix.python }}/summary.md; then
+            cat target/reports/${{ matrix.python }}/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rust-re-${{ matrix.python }}
+          path: |
+            target/wheels/
+            target/reports/
+            Cargo.lock

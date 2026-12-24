@@ -1,6 +1,6 @@
 # rust_re design — A Python-compatible regex engine written in Rust
 
-**Status** — Proposed architecture. This repository contains a design only. The examples below run against CPython and define expected behavior for the future package.
+**Status** — [0.1.0 infrastructure preview](README.md). The workspace, wheels and compatibility harness are implemented. The examples below define expected behavior for the planned engine and run against CPython today.
 
 ## 1. What callers can expect
 

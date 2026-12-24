@@ -1,0 +1,351 @@
+# Each ID belongs to exactly one group across the pinned suites.
+# Module prefix test.test_re. is implicit. Review additions with each pin change.
+host = [
+    "ImplementationTest.test_case_helpers",
+    "ImplementationTest.test_deprecated_modules",
+    "ImplementationTest.test_sre_template_invalid_group_index",
+]
+mixed = [
+    "ImplementationTest.test_dealloc",
+    "ImplementationTest.test_repeat_minmax_overflow_maxrepeat",
+    "ReTests.test_pickling",
+    "ReTests.test_re_groupref_overflow",
+]
+package = [
+    "DebugTests.test_atomic_group",
+    "DebugTests.test_debug_flag",
+    "DebugTests.test_possesive_repeat",
+    "DebugTests.test_possesive_repeat_one",
+    "ExternalTests.test_re_benchmarks",
+    "ExternalTests.test_re_tests",
+    "ImplementationTest.test_disallow_instantiation",
+    "ImplementationTest.test_immutable",
+    "ImplementationTest.test_overlap_table",
+    "ImplementationTest.test_signedness",
+    "PatternReprTests.test_bytes",
+    "PatternReprTests.test_flags_repr",
+    "PatternReprTests.test_inline_flags",
+    "PatternReprTests.test_locale",
+    "PatternReprTests.test_long_pattern",
+    "PatternReprTests.test_multiple_flags",
+    "PatternReprTests.test_quotes",
+    "PatternReprTests.test_single_flag",
+    "PatternReprTests.test_unicode_flag",
+    "PatternReprTests.test_unknown_flags",
+    "PatternReprTests.test_without_flags",
+    "ReTests.test_ASSERT_NOT_mark_bug",
+    "ReTests.test_MARK_PUSH_macro_bug",
+    "ReTests.test_MIN_REPEAT_ONE_mark_bug",
+    "ReTests.test_MIN_UNTIL_mark_bug",
+    "ReTests.test_REPEAT_ONE_mark_bug",
+    "ReTests.test_anyall",
+    "ReTests.test_ascii_and_unicode_flag",
+    "ReTests.test_atomic_grouping",
+    "ReTests.test_backref_group_name_in_exception",
+    "ReTests.test_basic_re_sub",
+    "ReTests.test_big_codesize",
+    "ReTests.test_bigcharset",
+    "ReTests.test_branching",
+    "ReTests.test_bug_113254",
+    "ReTests.test_bug_114660",
+    "ReTests.test_bug_117612",
+    "ReTests.test_bug_1661",
+    "ReTests.test_bug_16688",
+    "ReTests.test_bug_20998",
+    "ReTests.test_bug_2537",
+    "ReTests.test_bug_29444",
+    "ReTests.test_bug_34294",
+    "ReTests.test_bug_3629",
+    "ReTests.test_bug_40736",
+    "ReTests.test_bug_418626",
+    "ReTests.test_bug_448951",
+    "ReTests.test_bug_449000",
+    "ReTests.test_bug_449964",
+    "ReTests.test_bug_527371",
+    "ReTests.test_bug_581080",
+    "ReTests.test_bug_612074",
+    "ReTests.test_bug_6509",
+    "ReTests.test_bug_6561",
+    "ReTests.test_bug_725106",
+    "ReTests.test_bug_725149",
+    "ReTests.test_bug_764548",
+    "ReTests.test_bug_817234",
+    "ReTests.test_bug_926075",
+    "ReTests.test_bug_931848",
+    "ReTests.test_bug_gh100061",
+    "ReTests.test_bug_gh101955",
+    "ReTests.test_bug_gh106052",
+    "ReTests.test_bug_gh140797",
+    "ReTests.test_bug_gh91616",
+    "ReTests.test_bytes_str_mixing",
+    "ReTests.test_category",
+    "ReTests.test_character_set_any",
+    "ReTests.test_character_set_errors",
+    "ReTests.test_character_set_none",
+    "ReTests.test_comments",
+    "ReTests.test_compile",
+    "ReTests.test_constants",
+    "ReTests.test_copying",
+    "ReTests.test_dollar_matches_twice",
+    "ReTests.test_empty_array",
+    "ReTests.test_enum",
+    "ReTests.test_error",
+    "ReTests.test_error_is_PatternError_alias",
+    "ReTests.test_expand",
+    "ReTests.test_fail",
+    "ReTests.test_findall_atomic_grouping",
+    "ReTests.test_findall_possessive_quantifiers",
+    "ReTests.test_finditer",
+    "ReTests.test_flags",
+    "ReTests.test_fullmatch_atomic_grouping",
+    "ReTests.test_fullmatch_possessive_quantifiers",
+    "ReTests.test_getattr",
+    "ReTests.test_group",
+    "ReTests.test_group_name_in_exception",
+    "ReTests.test_groupdict",
+    "ReTests.test_ignore_case",
+    "ReTests.test_ignore_case_range",
+    "ReTests.test_ignore_case_set",
+    "ReTests.test_ignore_spaces",
+    "ReTests.test_inline_flags",
+    "ReTests.test_issue17998",
+    "ReTests.test_keep_buffer",
+    "ReTests.test_keyword_parameters",
+    "ReTests.test_large_search",
+    "ReTests.test_large_subn",
+    "ReTests.test_locale_caching",
+    "ReTests.test_locale_compiled",
+    "ReTests.test_locale_flag",
+    "ReTests.test_locale_ignorecase_negated_set",
+    "ReTests.test_look_behind_overflow",
+    "ReTests.test_lookahead",
+    "ReTests.test_lookbehind",
+    "ReTests.test_match_getitem",
+    "ReTests.test_match_repr",
+    "ReTests.test_memory_leaks",
+    "ReTests.test_misc_errors",
+    "ReTests.test_misuse_flags",
+    "ReTests.test_multiple_repeat",
+    "ReTests.test_named_unicode_escapes",
+    "ReTests.test_not_literal",
+    "ReTests.test_nothing_to_repeat",
+    "ReTests.test_other_escapes",
+    "ReTests.test_pattern_compare",
+    "ReTests.test_pattern_compare_bytes",
+    "ReTests.test_possessive_quantifiers",
+    "ReTests.test_possible_set_operations",
+    "ReTests.test_prefixmatch_getitem",
+    "ReTests.test_qualified_re_split",
+    "ReTests.test_qualified_re_sub",
+    "ReTests.test_re_escape",
+    "ReTests.test_re_escape_bytes",
+    "ReTests.test_re_escape_non_ascii",
+    "ReTests.test_re_escape_non_ascii_bytes",
+    "ReTests.test_re_findall",
+    "ReTests.test_re_fullmatch",
+    "ReTests.test_re_groupref",
+    "ReTests.test_re_groupref_exists",
+    "ReTests.test_re_groupref_exists_errors",
+    "ReTests.test_re_groupref_exists_validation_bug",
+    "ReTests.test_re_match",
+    "ReTests.test_re_split",
+    "ReTests.test_re_subn",
+    "ReTests.test_regression_gh94675",
+    "ReTests.test_repeat_minmax",
+    "ReTests.test_repeat_minmax_overflow",
+    "ReTests.test_scanner",
+    "ReTests.test_scoped_flags",
+    "ReTests.test_search_anchor_at_beginning",
+    "ReTests.test_search_coverage",
+    "ReTests.test_search_dot_unicode",
+    "ReTests.test_search_star_plus",
+    "ReTests.test_special_escapes",
+    "ReTests.test_sre_byte_class_literals",
+    "ReTests.test_sre_byte_literals",
+    "ReTests.test_sre_character_class_literals",
+    "ReTests.test_sre_character_literals",
+    "ReTests.test_stack_overflow",
+    "ReTests.test_string_boundaries",
+    "ReTests.test_sub_template_numeric_escape",
+    "ReTests.test_symbolic_groups",
+    "ReTests.test_symbolic_groups_errors",
+    "ReTests.test_symbolic_refs",
+    "ReTests.test_symbolic_refs_errors",
+    "ReTests.test_template_function_and_flag_is_deprecated",
+    "ReTests.test_unlimited_zero_width_repeat",
+    "ReTests.test_weakref",
+    "ReTests.test_word_boundaries",
+    "ReTests.test_zerowidth",
+    "TestModule.test_deprecated__version__",
+]
+
+[targets]
+"DebugTests.test_atomic_group" = "0.9"
+"DebugTests.test_debug_flag" = "0.9"
+"DebugTests.test_possesive_repeat" = "0.9"
+"DebugTests.test_possesive_repeat_one" = "0.9"
+"ExternalTests.test_re_benchmarks" = "0.9"
+"ExternalTests.test_re_tests" = "0.9"
+"ImplementationTest.test_dealloc" = "0.9"
+"ImplementationTest.test_disallow_instantiation" = "0.9"
+"ImplementationTest.test_immutable" = "0.9"
+"ImplementationTest.test_overlap_table" = "0.9"
+"ImplementationTest.test_repeat_minmax_overflow_maxrepeat" = "0.9"
+"ImplementationTest.test_signedness" = "0.9"
+"PatternReprTests.test_bytes" = "0.9"
+"PatternReprTests.test_flags_repr" = "0.9"
+"PatternReprTests.test_inline_flags" = "0.9"
+"PatternReprTests.test_locale" = "0.9"
+"PatternReprTests.test_long_pattern" = "0.9"
+"PatternReprTests.test_multiple_flags" = "0.9"
+"PatternReprTests.test_quotes" = "0.9"
+"PatternReprTests.test_single_flag" = "0.9"
+"PatternReprTests.test_unicode_flag" = "0.9"
+"PatternReprTests.test_unknown_flags" = "0.9"
+"PatternReprTests.test_without_flags" = "0.9"
+"ReTests.test_ASSERT_NOT_mark_bug" = "0.9"
+"ReTests.test_MARK_PUSH_macro_bug" = "0.9"
+"ReTests.test_MIN_REPEAT_ONE_mark_bug" = "0.4"
+"ReTests.test_MIN_UNTIL_mark_bug" = "0.9"
+"ReTests.test_REPEAT_ONE_mark_bug" = "0.4"
+"ReTests.test_anyall" = "0.9"
+"ReTests.test_ascii_and_unicode_flag" = "0.6"
+"ReTests.test_atomic_grouping" = "0.5"
+"ReTests.test_backref_group_name_in_exception" = "0.5"
+"ReTests.test_basic_re_sub" = "0.8"
+"ReTests.test_big_codesize" = "0.9"
+"ReTests.test_bigcharset" = "0.9"
+"ReTests.test_branching" = "0.4"
+"ReTests.test_bug_113254" = "0.9"
+"ReTests.test_bug_114660" = "0.9"
+"ReTests.test_bug_117612" = "0.9"
+"ReTests.test_bug_1661" = "0.9"
+"ReTests.test_bug_16688" = "0.9"
+"ReTests.test_bug_20998" = "0.9"
+"ReTests.test_bug_2537" = "0.9"
+"ReTests.test_bug_29444" = "0.9"
+"ReTests.test_bug_34294" = "0.9"
+"ReTests.test_bug_3629" = "0.9"
+"ReTests.test_bug_40736" = "0.9"
+"ReTests.test_bug_418626" = "0.9"
+"ReTests.test_bug_448951" = "0.9"
+"ReTests.test_bug_449000" = "0.9"
+"ReTests.test_bug_449964" = "0.9"
+"ReTests.test_bug_527371" = "0.9"
+"ReTests.test_bug_581080" = "0.9"
+"ReTests.test_bug_612074" = "0.9"
+"ReTests.test_bug_6509" = "0.9"
+"ReTests.test_bug_6561" = "0.9"
+"ReTests.test_bug_725106" = "0.9"
+"ReTests.test_bug_725149" = "0.9"
+"ReTests.test_bug_764548" = "0.9"
+"ReTests.test_bug_817234" = "0.9"
+"ReTests.test_bug_926075" = "0.9"
+"ReTests.test_bug_931848" = "0.9"
+"ReTests.test_bug_gh100061" = "0.9"
+"ReTests.test_bug_gh101955" = "0.9"
+"ReTests.test_bug_gh106052" = "0.9"
+"ReTests.test_bug_gh140797" = "0.9"
+"ReTests.test_bug_gh91616" = "0.9"
+"ReTests.test_bytes_str_mixing" = "0.6"
+"ReTests.test_category" = "0.6"
+"ReTests.test_character_set_any" = "0.9"
+"ReTests.test_character_set_errors" = "0.2"
+"ReTests.test_character_set_none" = "0.9"
+"ReTests.test_comments" = "0.9"
+"ReTests.test_compile" = "0.3"
+"ReTests.test_constants" = "0.1"
+"ReTests.test_copying" = "0.9"
+"ReTests.test_dollar_matches_twice" = "0.9"
+"ReTests.test_empty_array" = "0.9"
+"ReTests.test_enum" = "0.9"
+"ReTests.test_error" = "0.2"
+"ReTests.test_error_is_PatternError_alias" = "0.1"
+"ReTests.test_expand" = "0.8"
+"ReTests.test_fail" = "0.9"
+"ReTests.test_findall_atomic_grouping" = "0.7"
+"ReTests.test_findall_possessive_quantifiers" = "0.7"
+"ReTests.test_finditer" = "0.7"
+"ReTests.test_flags" = "0.9"
+"ReTests.test_fullmatch_atomic_grouping" = "0.5"
+"ReTests.test_fullmatch_possessive_quantifiers" = "0.5"
+"ReTests.test_getattr" = "0.9"
+"ReTests.test_group" = "0.4"
+"ReTests.test_group_name_in_exception" = "0.4"
+"ReTests.test_groupdict" = "0.4"
+"ReTests.test_ignore_case" = "0.6"
+"ReTests.test_ignore_case_range" = "0.6"
+"ReTests.test_ignore_case_set" = "0.6"
+"ReTests.test_ignore_spaces" = "0.9"
+"ReTests.test_inline_flags" = "0.9"
+"ReTests.test_issue17998" = "0.9"
+"ReTests.test_keep_buffer" = "0.7"
+"ReTests.test_keyword_parameters" = "0.9"
+"ReTests.test_large_search" = "0.3"
+"ReTests.test_large_subn" = "0.8"
+"ReTests.test_locale_caching" = "0.6"
+"ReTests.test_locale_compiled" = "0.6"
+"ReTests.test_locale_flag" = "0.6"
+"ReTests.test_locale_ignorecase_negated_set" = "0.6"
+"ReTests.test_look_behind_overflow" = "0.5"
+"ReTests.test_lookahead" = "0.5"
+"ReTests.test_lookbehind" = "0.5"
+"ReTests.test_match_getitem" = "0.4"
+"ReTests.test_match_repr" = "0.9"
+"ReTests.test_memory_leaks" = "0.9"
+"ReTests.test_misc_errors" = "0.2"
+"ReTests.test_misuse_flags" = "0.9"
+"ReTests.test_multiple_repeat" = "0.2"
+"ReTests.test_named_unicode_escapes" = "0.6"
+"ReTests.test_not_literal" = "0.9"
+"ReTests.test_nothing_to_repeat" = "0.2"
+"ReTests.test_other_escapes" = "0.9"
+"ReTests.test_pattern_compare" = "0.9"
+"ReTests.test_pattern_compare_bytes" = "0.6"
+"ReTests.test_pickling" = "0.9"
+"ReTests.test_possessive_quantifiers" = "0.5"
+"ReTests.test_possible_set_operations" = "0.9"
+"ReTests.test_prefixmatch_getitem" = "0.4"
+"ReTests.test_qualified_re_split" = "0.7"
+"ReTests.test_qualified_re_sub" = "0.8"
+"ReTests.test_re_escape" = "0.9"
+"ReTests.test_re_escape_bytes" = "0.6"
+"ReTests.test_re_escape_non_ascii" = "0.6"
+"ReTests.test_re_escape_non_ascii_bytes" = "0.6"
+"ReTests.test_re_findall" = "0.7"
+"ReTests.test_re_fullmatch" = "0.4"
+"ReTests.test_re_groupref" = "0.5"
+"ReTests.test_re_groupref_exists" = "0.5"
+"ReTests.test_re_groupref_exists_errors" = "0.5"
+"ReTests.test_re_groupref_exists_validation_bug" = "0.5"
+"ReTests.test_re_groupref_overflow" = "0.5"
+"ReTests.test_re_match" = "0.4"
+"ReTests.test_re_split" = "0.7"
+"ReTests.test_re_subn" = "0.8"
+"ReTests.test_regression_gh94675" = "0.8"
+"ReTests.test_repeat_minmax" = "0.4"
+"ReTests.test_repeat_minmax_overflow" = "0.4"
+"ReTests.test_scanner" = "0.7"
+"ReTests.test_scoped_flags" = "0.9"
+"ReTests.test_search_anchor_at_beginning" = "0.3"
+"ReTests.test_search_coverage" = "0.3"
+"ReTests.test_search_dot_unicode" = "0.6"
+"ReTests.test_search_star_plus" = "0.4"
+"ReTests.test_special_escapes" = "0.9"
+"ReTests.test_sre_byte_class_literals" = "0.9"
+"ReTests.test_sre_byte_literals" = "0.9"
+"ReTests.test_sre_character_class_literals" = "0.9"
+"ReTests.test_sre_character_literals" = "0.9"
+"ReTests.test_stack_overflow" = "0.9"
+"ReTests.test_string_boundaries" = "0.9"
+"ReTests.test_sub_template_numeric_escape" = "0.8"
+"ReTests.test_symbolic_groups" = "0.4"
+"ReTests.test_symbolic_groups_errors" = "0.4"
+"ReTests.test_symbolic_refs" = "0.8"
+"ReTests.test_symbolic_refs_errors" = "0.8"
+"ReTests.test_template_function_and_flag_is_deprecated" = "0.8"
+"ReTests.test_unlimited_zero_width_repeat" = "0.4"
+"ReTests.test_weakref" = "0.9"
+"ReTests.test_word_boundaries" = "0.6"
+"ReTests.test_zerowidth" = "0.7"
+"TestModule.test_deprecated__version__" = "0.9"
