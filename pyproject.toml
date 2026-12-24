@@ -6,7 +6,7 @@ build-backend = "maturin"
 name = "recurs"
 dynamic = ["version"]
 requires-python = ">=3.11,<3.16"
-description = "Rust regex engine development preview (test infrastructure only)"
+description = "Rust regex engine development preview (parser and compiler)"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

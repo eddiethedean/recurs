@@ -73,6 +73,19 @@ def historical_owners(baseline, expected):
     return groups
 
 
+def compiler_errors(wheel):
+    """All 0.2 targets are package tests present on every pin."""
+    errors = []
+    for short, milestone in TARGETS.items():
+        if milestone != "0.2":
+            continue
+        key = f"test.test_re.{short}"
+        status = wheel.get(key, {}).get("status", "missing")
+        if owner(key) != "package" or status != "pass":
+            errors.append(f"{key}: required 0.2 package pass, got {status}")
+    return errors
+
+
 def report(version, sha, out, baseline, *, current=True):
     expected = json.loads(Path(baseline).read_text())[version]
     if expected["commit"] != sha:
@@ -89,6 +102,7 @@ def report(version, sha, out, baseline, *, current=True):
         reasons=expected["skip_reasons"] if current else expected.get("skip_reasons"),
     )
     if current:
+        errors.extend(compiler_errors(wheel))
         for key, row in wheel.items():
             if row["status"] == "pass" and previous[key] != "pass":
                 errors.append(f"{key}: record the new pass in baseline.json")
@@ -104,7 +118,8 @@ def report(version, sha, out, baseline, *, current=True):
     passed = counts["pass"]
     total = passed + counts["unsupported"] + counts["fail"]
     suite_passed = sum(r["status"] == "pass" for r in wheel.values())
-    summary = f"""### CPython {version} • recurs 0.1.0
+    package_version = json.loads((out / "environment.json").read_text())["package"]
+    summary = f"""### CPython {version} • recurs {package_version}
 
 | Suite IDs | Suite passes | Host only | Upstream skips | Package passes | Unsupported | Failed | Gate errors |
 | --- | --- | --- | --- | --- | --- | --- | --- |

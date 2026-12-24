@@ -239,7 +239,7 @@ def main(root, mode, output, package):
     if mode == "wheel" and not any(
         row["status"] == "unsupported" for row in results.cases.values()
     ):
-        raise RuntimeError(f"Expected 0.1 preview calls did not reach {package}")
+        raise RuntimeError(f"Expected preview calls did not reach {package}")
     if mode == "wheel":
         probe_operations(target)
         # Exercise the actual redirect and result collector with a known fault.

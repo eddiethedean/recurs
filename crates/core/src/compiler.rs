@@ -1,0 +1,301 @@
+use crate::{
+    analysis::Facts,
+    parser::{Atom, Kind, Mode, Node, Tree},
+    Profile, Width,
+};
+use std::{collections::BTreeMap, ops::Range};
+
+/// Immutable code and metadata. Each future VM invocation owns its counters.
+#[derive(Debug)]
+pub struct Program {
+    profile: Profile,
+    bytes: bool,
+    flags: u32,
+    groups: u32,
+    names: BTreeMap<String, u32>,
+    facts: Facts,
+    code: Vec<Instruction>,
+    counters: usize,
+}
+impl Program {
+    pub fn profile(&self) -> Profile {
+        self.profile
+    }
+    pub fn is_bytes(&self) -> bool {
+        self.bytes
+    }
+    pub fn flags(&self) -> u32 {
+        self.flags
+    }
+    pub fn groups(&self) -> u32 {
+        self.groups
+    }
+    pub fn group_names(&self) -> &BTreeMap<String, u32> {
+        &self.names
+    }
+    pub fn width(&self) -> Width {
+        self.facts.width
+    }
+    pub fn prefix(&self) -> &[u32] {
+        &self.facts.prefix
+    }
+    pub fn instruction_count(&self) -> usize {
+        self.code.len()
+    }
+    pub fn counter_slots(&self) -> usize {
+        self.counters
+    }
+}
+
+// The interpreter will consume these private operands starting in 0.3.
+#[allow(dead_code)]
+#[derive(Debug)]
+struct Instruction {
+    op: Op,
+    span: Range<usize>,
+    flags: u32,
+}
+#[derive(Debug)]
+#[allow(dead_code)]
+enum Op {
+    Atom(Atom),
+    Split(usize),
+    Jump(usize),
+    Open(u32),
+    Close(u32),
+    Test(u32, usize),
+    Assert {
+        negative: bool,
+        behind: Option<u32>,
+        end: usize,
+    },
+    EndAssert,
+    EnterAtomic,
+    LeaveAtomic,
+    Repeat {
+        slot: usize,
+        min: u32,
+        max: Option<u32>,
+        mode: Mode,
+        end: usize,
+    },
+    Next(usize),
+    Accept,
+}
+impl Program {
+    fn valid(&self) -> bool {
+        let group = |g: u32| g > 0 && g <= self.groups;
+        let forward = |i, t| t > i && t < self.code.len();
+        self.code.iter().enumerate().all(|(i, ins)| match ins.op {
+            Op::Open(g) | Op::Close(g) | Op::Atom(Atom::Ref(g)) => group(g),
+            Op::Test(g, t) => group(g) && forward(i, t),
+            Op::Split(t) | Op::Jump(t) => forward(i, t),
+            Op::Assert { end, .. } => {
+                forward(i, end) && matches!(self.code[end - 1].op, Op::EndAssert)
+            }
+            Op::Repeat { slot, end, .. } => {
+                slot < self.counters
+                    && forward(i, end)
+                    && matches!(self.code[end-1].op,Op::Next(t) if t==i)
+            }
+            Op::Next(t) => t < i && matches!(self.code[t].op,Op::Repeat{end,..} if end==i+1),
+            Op::Accept => i + 1 == self.code.len(),
+            _ => true,
+        })
+    }
+    fn push(&mut self, n: &Node, op: Op) -> usize {
+        let i = self.code.len();
+        self.code.push(Instruction {
+            op,
+            span: n.span.clone(),
+            flags: n.flags,
+        });
+        i
+    }
+    fn patch(&mut self, i: usize) {
+        let target = self.code.len();
+        match &mut self.code[i].op {
+            Op::Split(t)
+            | Op::Jump(t)
+            | Op::Test(_, t)
+            | Op::Repeat { end: t, .. }
+            | Op::Assert { end: t, .. } => *t = target,
+            _ => unreachable!(),
+        }
+    }
+    fn lower(&mut self, n: &Node) {
+        match &n.kind {
+            Kind::Atom(a) => {
+                self.push(n, Op::Atom(a.clone()));
+            }
+            Kind::Seq(nodes) => {
+                for sub in nodes {
+                    self.lower(sub)
+                }
+            }
+            Kind::Alt(nodes) => {
+                let mut exits = vec![];
+                for sub in &nodes[..nodes.len() - 1] {
+                    let split = self.push(n, Op::Split(0));
+                    self.lower(sub);
+                    exits.push(self.push(n, Op::Jump(0)));
+                    self.patch(split);
+                }
+                self.lower(nodes.last().unwrap());
+                for i in exits {
+                    self.patch(i);
+                }
+            }
+            Kind::Group(id, body) => {
+                if let Some(g) = id {
+                    self.push(n, Op::Open(*g));
+                }
+                self.lower(body);
+                if let Some(g) = id {
+                    self.push(n, Op::Close(*g));
+                }
+            }
+            Kind::Atomic(body) => {
+                self.push(n, Op::EnterAtomic);
+                self.lower(body);
+                self.push(n, Op::LeaveAtomic);
+            }
+            Kind::Conditional(g, yes, no) => {
+                let test = self.push(n, Op::Test(*g, 0));
+                self.lower(yes);
+                let exit = self.push(n, Op::Jump(0));
+                self.patch(test);
+                self.lower(no);
+                self.patch(exit);
+            }
+            Kind::Assert {
+                negative,
+                behind,
+                width,
+                body,
+            } => {
+                let entry = self.push(
+                    n,
+                    Op::Assert {
+                        negative: *negative,
+                        behind: behind.then_some(*width),
+                        end: 0,
+                    },
+                );
+                self.lower(body);
+                self.push(n, Op::EndAssert);
+                self.patch(entry);
+            }
+            Kind::Repeat {
+                min,
+                max,
+                mode,
+                body,
+            } => {
+                let slot = self.counters;
+                self.counters += 1;
+                let entry = self.push(
+                    n,
+                    Op::Repeat {
+                        slot,
+                        min: *min,
+                        max: *max,
+                        mode: *mode,
+                        end: 0,
+                    },
+                );
+                self.lower(body);
+                self.push(n, Op::Next(entry));
+                self.patch(entry);
+            }
+        }
+    }
+}
+pub(crate) fn emit(tree: Tree, facts: Facts) -> Program {
+    let mut p = Program {
+        profile: tree.profile,
+        bytes: tree.bytes,
+        flags: tree.flags,
+        groups: tree.groups,
+        names: tree.names,
+        facts,
+        code: vec![],
+        counters: 0,
+    };
+    p.lower(&tree.root);
+    p.push(&tree.root, Op::Accept);
+    debug_assert!(p.valid());
+    p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{analysis, parser, Source};
+
+    fn program(s: &[u8]) -> Program {
+        let mut tree = parser::parse(
+            Profile::for_python(3, 14).unwrap(),
+            Source::Bytes(s),
+            0,
+            &mut vec![],
+        )
+        .unwrap();
+        let facts = analysis::analyze(&mut tree).unwrap();
+        emit(tree, facts)
+    }
+
+    #[test]
+    fn ordered_branches_and_commit() {
+        let mut p = program(b"(?>a|ab)c");
+        assert!(matches!(p.code[0].op, Op::EnterAtomic));
+        assert!(matches!(p.code[1].op, Op::Split(4)));
+        assert!(matches!(p.code[3].op, Op::Jump(6)));
+        assert!(matches!(p.code[6].op, Op::LeaveAtomic));
+        assert!(p.valid());
+        p.code[3].op = Op::Jump(p.code.len());
+        assert!(!p.valid());
+    }
+
+    #[test]
+    fn scoped_metadata_and_counters() {
+        let p = program(b"(?i:a)b+?c++");
+        assert_eq!(p.code[0].flags, 2);
+        assert_eq!(p.code[1].flags, 0);
+        assert_eq!(p.code[1].span, 6..9);
+        assert!(matches!(
+            p.code[1].op,
+            Op::Repeat {
+                slot: 0,
+                min: 1,
+                max: None,
+                mode: Mode::Lazy,
+                end: 4
+            }
+        ));
+        assert!(matches!(
+            p.code[4].op,
+            Op::Repeat {
+                slot: 1,
+                mode: Mode::Possessive,
+                ..
+            }
+        ));
+        assert_eq!(p.counter_slots(), 2);
+    }
+
+    #[test]
+    fn assertions_and_conditional() {
+        let p = program(br"(?P<id>ab)(?<=\1)(?(1)c|d)");
+        assert!(matches!(
+            p.code[4].op,
+            Op::Assert {
+                negative: false,
+                behind: Some(2),
+                end: 7
+            }
+        ));
+        assert!(matches!(p.code[7].op, Op::Test(1, 10)));
+        assert!(p.valid());
+    }
+}

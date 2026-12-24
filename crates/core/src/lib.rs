@@ -1,32 +1,75 @@
-//! Interpreter-independent compatibility profiles.
+//! Compile Python regular expressions without an interpreter or a matcher.
 #![forbid(unsafe_code)]
+mod analysis;
+mod compiler;
+mod parser;
+mod profile;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Profile {
-    pub minor: u8,
-    pub unicode: &'static str,
+pub use analysis::{Bound, Width};
+pub use compiler::Program;
+pub use profile::Profile;
+
+#[derive(Debug, Clone, Copy)]
+pub enum Source<'a> {
+    Text(&'a [u32]),
+    Bytes(&'a [u8]),
 }
 
-impl Profile {
-    pub fn for_python(major: u8, minor: u8) -> Option<Self> {
-        let unicode = match (major, minor) {
-            (3, 11) => "14.0.0",
-            (3, 12) => "15.0.0",
-            (3, 13) => "15.1.0",
-            (3, 14) => "16.0.0",
-            (3, 15) => "17.0.0",
-            _ => return None,
-        };
-        Some(Self { minor, unicode })
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    Syntax,
+    Flags,
+    Overflow,
+    Recursion,
+    Unsupported,
+    InvalidCodePoint,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CompileError {
+    pub kind: ErrorKind,
+    pub message: String,
+    pub position: Option<usize>,
+}
+
+impl CompileError {
+    fn new(kind: ErrorKind, msg: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: msg.into(),
+            position: None,
+        }
+    }
+    fn syntax(pos: usize, msg: impl Into<String>) -> Self {
+        Self {
+            position: Some(pos),
+            ..Self::new(ErrorKind::Syntax, msg)
+        }
     }
 }
 
-#[test]
-fn supported_versions_only() {
-    for minor in 11..=15 {
-        assert_eq!(Profile::for_python(3, minor).unwrap().minor, minor);
-    }
-    for (major, minor) in [(3, 10), (3, 16), (4, 11)] {
-        assert!(Profile::for_python(major, minor).is_none());
-    }
+#[derive(Debug, PartialEq, Eq)]
+pub struct Warning {
+    pub message: String,
+    pub position: usize,
+    pub deprecated: bool,
 }
+
+#[derive(Debug)]
+pub struct Compilation {
+    pub warnings: Vec<Warning>,
+    pub result: Result<Program, CompileError>,
+}
+
+/// Compile an owned program. Deliver warnings in order before handling the result.
+pub fn compile(profile: Profile, source: Source<'_>, flags: u32) -> Compilation {
+    let mut warnings = Vec::new();
+    let result = parser::parse(profile, source, flags, &mut warnings).and_then(|mut tree| {
+        let facts = analysis::analyze(&mut tree)?;
+        Ok(compiler::emit(tree, facts))
+    });
+    Compilation { warnings, result }
+}
+
+#[cfg(test)]
+mod tests;

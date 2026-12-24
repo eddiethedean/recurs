@@ -1,6 +1,19 @@
-# recurs 0.1.0
+# recurs 0.2.0
 
-**Infrastructure preview.** The wheel provides a native Rust module, version profiles and the Python interface needed to collect CPython's regular expression tests. Pattern compilation, matching and replacement raise `recurs.UnsupportedFeature`. There is no stdlib matching fallback. Keep using Python's `re` for applications.
+**Parser and compiler preview.** The standalone Rust core compiles text and bytes into immutable programs. It exposes capture metadata, width bounds and a conservative literal prefix. The Python wheel reports compilation errors and warnings. After successful compilation, `recurs.compile` raises `recurs.UnsupportedFeature` until Python pattern objects arrive in 0.3. Matching, iteration and replacements remain unsupported. Keep using Python's `re` for applications.
+
+```rust
+use recurs_core::{compile, Bound, Profile, Source};
+
+let profile = Profile::for_python(3, 14).unwrap();
+let output = compile(profile, Source::Bytes(b"BUG-[0-9]{2,4}"), 0);
+assert!(output.warnings.is_empty());
+let program = output.result.unwrap();
+assert_eq!(program.width().min, Bound::Exact(6));
+assert_eq!(program.width().max, Bound::Exact(8));
+```
+
+For text, pass Python code points as `Source::Text(&[u32])`. The preview limits nested groups to 96 levels and prefix hints to 128 units. Unicode named escapes and group identifiers beyond Latin-1 await versioned tables. Exact `DEBUG` output is pending. No operation delegates to the host regex engine.
 
 The Python distribution and import are both named `recurs`. The Rust crate is `recurs-core` (`recurs_core` in Rust code). The internal `recurs-bindings` crate builds the `recurs._native` extension.
 
@@ -18,7 +31,7 @@ cargo tree --locked -p recurs-core
 python3.14 -m venv .venv
 .venv/bin/python -m pip install maturin==1.14.1
 .venv/bin/maturin build --locked --release -i .venv/bin/python
-.venv/bin/python -m pip install --force-reinstall --no-deps target/wheels/recurs-0.1.0-cp314-*.whl
+.venv/bin/python -m pip install --force-reinstall --no-deps target/wheels/recurs-0.2.0-cp314-*.whl
 .venv/bin/python tests/cpython/test_harness.py
 .venv/bin/python tests/cpython/run_suite.py
 ```
@@ -27,21 +40,21 @@ The harness self-tests deliberately crash a child and time out workers, includin
 
 ## Compatibility baseline
 
-The runner executes the pinned suite twice outside the checkout in isolated processes. The second run redirects the suite's public regex imports to the installed wheel. It verifies the import and reruns a constants test with an injected fault to check failure detection. The original CPython files and the host's global module registry remain independent of the redirection.
+The runner checks [compiler diagnostics](tests/cpython/compile_checks.py) against the host and installed wheel, then executes the pinned suite twice outside the checkout in isolated processes. The second run redirects the suite's public regex imports to the installed wheel. It verifies the import and reruns a constants test with an injected fault to check failure detection. The original CPython files and the host's global module registry remain independent of the redirection.
 
-Initial local results on macOS arm64 are shown below. Package counts exclude host-only checks and upstream skips. The passing package checks cover flag aliases and, from 3.13, the exception alias.
+Local 0.2 results on macOS arm64 are shown below. Package counts exclude host-only checks and upstream skips. Every pin passes the five assigned compiler cases, the group name exception checks and the previously passing cases. The symbolic group error test also passes from 3.12.
 
 | CPython | Collected | Host only | Skipped | Package passes | Unsupported | Failed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 3.11.14 | 158 | 2 | 2 | 1/154 | 148 | 5 |
-| 3.12.13 | 164 | 3 | 3 | 1/158 | 152 | 5 |
-| 3.13.11 | 165 | 3 | 3 | 2/159 | 152 | 5 |
-| 3.14.10 | 166 | 3 | 3 | 2/160 | 153 | 5 |
-| 3.15.0 | 167 | 2 | 3 | 2/162 | 154 | 6 |
+| 3.11.14 | 158 | 2 | 2 | 8/154 | 141 | 5 |
+| 3.12.13 | 164 | 3 | 3 | 9/158 | 144 | 5 |
+| 3.13.11 | 165 | 3 | 3 | 10/159 | 144 | 5 |
+| 3.14.10 | 166 | 3 | 3 | 10/160 | 145 | 5 |
+| 3.15.0 | 167 | 2 | 3 | 10/162 | 146 | 6 |
 
 Known failures cover mutable placeholder types, missing private compiler helpers, flag formatting and the 3.15 module version warning. Each outstanding case has a [target milestone](tests/cpython/coverage.toml). The [reviewed baseline](tests/cpython/baseline.json) records outcomes by interpreter, revision and test ID.
 
-The 0.1 check accepts these recorded gaps. It rejects missing tests, regressions, broken host baselines, worker failures, new skips, changed skip reasons and changes to existing test ownership. Each baseline records skip reasons and lists host-only and mixed IDs under `ownership`. Other IDs belong to the package. Record new passes by moving their IDs into the pass list. The worker follows package calls through Python helpers to detect delegation to stdlib `re`. Separate probes cover flags, bytes and compiled patterns.
+The 0.2 check requires a package pass for every 0.2 target and accepts the remaining recorded gaps. It rejects missing tests, regressions, broken host baselines, worker failures, new skips, changed skip reasons and changes to existing test ownership. Each baseline records skip reasons and lists host-only and mixed IDs under `ownership`. Other IDs belong to the package. Record new passes by moving their IDs into the pass list. The worker follows package calls through Python helpers to detect delegation to stdlib `re`. Separate probes cover flags, bytes and compiled patterns.
 
 Pass a previous release’s baseline path to `run_suite.py` for a same-pin comparison. For older baselines without ownership data, keep that release’s `coverage.toml` beside the JSON file.
 
