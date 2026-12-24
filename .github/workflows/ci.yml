@@ -44,6 +44,8 @@ jobs:
           maturin build --locked --release --compatibility pypi -i python
           python -m pip install --no-deps target/wheels/*.whl
       - run: python tests/cpython/test_harness.py
+      - name: Verify phase 0.3 literal expectations against CPython
+        run: python -I tests/cpython/literal_checks.py host
       - name: Select historical baseline and ownership
         id: reference
         env:

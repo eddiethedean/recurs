@@ -427,7 +427,8 @@ Use identical interpreter pins and runner settings. Block newly failing or unsup
 | --- | --- |
 | 0.1 | Build and import the wheel on all five runtimes. Run the standalone Rust tests. Establish a reviewed baseline for each official suite. Verify detection of a deliberate package failure, a hidden child failure and incorrect host-only attribution. Assign each incomplete case a target milestone. |
 | 0.2 | Pass the [compiler fixtures and release checks](#phase-02-parser-and-compiler) and all five assigned diagnostic tests on every pin. |
-| 0.3–0.8 | Pass each milestone's fixtures and close its assigned cases before tagging the release. |
+| 0.3 | Pass the [literal VM fixtures and release checks](#phase-03-basic-vm-and-literals) and the four assigned package tests on every pin. |
+| 0.4–0.8 | Pass each milestone's fixtures and close its assigned cases before tagging the release. |
 | 0.9 | Complete public API, private compiler and robustness checks. Publish any remaining failing test IDs and their causes as blockers for 1.0. |
 | **1.0 and later** | **Pass the full official CPython `test_re` suite on 3.11–3.15** with both the baseline Rust VM and the default optimized wheels. Pass the supplemental tests and meet the performance and memory budgets. |
 
@@ -490,7 +491,7 @@ Each milestone uses a major and minor number. Its first release adds patch numbe
 | --- | --- | --- | --- |
 | 0.1 | `0.1.0` | **Workspace, CI and CPython harness.** Set up the standalone Rust core, PyO3 bindings, maturin, five-version CI matrix, pinned official suites, adapter and dashboard. | Core tests and dependency checks pass without Python. Installed wheels import outside the checkout. Classify all host test IDs, verify package and subprocess failure detection, and publish separate suite and package baselines. |
 | 0.2 | `0.2.0` | **[Parser and compiler](#phase-02-parser-and-compiler).** Compile text and bytes to an immutable Rust program. Surface compile diagnostics through the wheel. | Verify syntax, analysis and instruction targets independently. Bound the cost of counted repeats and pass the five assigned CPython tests on every pin. |
-| 0.3 | `0.3.0` | **Basic VM and literals.** Implement the matcher contract, VM, interrupt adapter, subject readers and minimal pattern and match objects. | Literal searches, anchored matches and full matches pass on text and bytes. Inject an interrupt and verify propagation. Record initial timing and memory baselines. |
+| 0.3 | `0.3.0` | **[Basic VM and literals](#phase-03-basic-vm-and-literals).** Implement the matcher contract, VM, interrupt adapter, subject readers and minimal pattern and match objects. | Literal searches, anchored matches and full matches pass on text and bytes. Inject an interrupt and verify propagation. Record initial timing and memory baselines. |
 | 0.4 | `0.4.0` | **Branches, repeats and captures.** Add classes, ordered alternation, greedy and lazy repeats, capture logs and rollback. | Pass the opening example, alternative retry, nested capture, unmatched group and zero-progress repeat fixtures. |
 | 0.5 | `0.5.0` | **Advanced syntax.** Implement nested assertions, backreferences, conditionals, atomic groups and possessive repeats. | Verify assertion commitment, outer rollback and atomic boundaries using the section 6 examples and targeted official tests. |
 | 0.6 | `0.6.0` | **Unicode, bytes and locale.** Generate versioned tables. Complete case handling, named escapes, bytes-like inputs and match-time locale behavior. | Reproduce the tables, pass the profile checks and verify lone surrogates, invalid UTF-8, buffer lifetime and locale changes. |
@@ -554,3 +555,51 @@ Before tagging `0.2.0`, run the [build and test procedure](CONTRIBUTING.md#build
 - Pass the standalone fixtures under `cargo test --locked -p recurs-core` and retain the [dependency checks](#architecture-checks).
 - In every full suite report, require a package pass for each [0.2 target](tests/cpython/coverage.toml) under `ReTests` — `test_character_set_errors`, `test_error`, `test_misc_errors`, `test_multiple_repeat` and `test_nothing_to_repeat`. The [reporter](tests/cpython/report.py) enforces these passes independently of the regression comparison.
 - Compare against the latest qualifying 0.1.x release under the [regression rules](#development-and-release-criteria). Record verified gains in [the reviewed baseline](tests/cpython/baseline.json). Publish all five reports and disclose remaining unsupported operations in the preview README.
+
+### Phase 0.3 (basic VM and literals)
+
+**Deliverable.** Run one search, prefix match or full match through the Rust VM on `str` and `bytes`. For example, `compile("BUG").search("🔧 BUG")` returns a match spanning `(2, 5)`. The same pattern and subject give `None` for `match` and `fullmatch`. Calling either method with `pos=2` succeeds.
+
+#### Execution boundary
+
+Compile every pattern the 0.2 compiler accepts. Deliver its warnings and errors in the same order. On success, return a Python `Pattern` holding the immutable `Program`, even when execution needs a later milestone. Keep the source object, effective flags, capture count and name mapping available through `pattern`, `flags`, `groups` and `groupindex`. Recompiling a package pattern with zero flags returns it by identity. Extra flags raise `ValueError`.
+
+Decide whether the VM supports the entire program before trying a candidate. Execute empty sequences, exact literals (including escapes), noncapturing sequences, start and end anchors and `Accept`. Honor scoped `MULTILINE` on anchors and the compiler's handling of `VERBOSE`. Reject instructions that require case folding, classes, dot, word boundaries, captures, branching, repeats or advanced syntax with a typed execution error. The wheel maps it to `UnsupportedFeature`, even on a subject too short to match or when an earlier literal would fail. For example, `compile("x[ab]").search("")` must raise. Keep iteration, splitting and substitution explicitly unsupported.
+
+#### Implementation order
+
+1. **Subject readers and requests.** Borrow bytes or Python code points for one call. Keep byte patterns distinct from ASCII text even if both use byte storage. Preserve lone surrogates and NUL. Reject mixed pattern and subject kinds with `TypeError`. Convert bounds using Python's index protocol, clip each independently to the subject length and keep offsets wide enough for the whole subject. Carry the original window separately from the next candidate and forbidden empty offset in the [matcher request](#search-contract-and-extension-points).
+2. **Baseline VM.** Interpret the emitted instructions iteratively with a program counter and a subject offset. Reset both for each candidate. Search tries each start through `endpos`, including overlapping starts. Prefix and full match try only `pos`. At `Accept`, enforce the full-match end and empty-result restriction. A rejected empty result in search allows the next start. Keep scratch state private to the operation. Defer choice stacks and capture rollback to 0.4 and optimized scans to 1.0.
+3. **Interrupts.** Poll `InterruptCheck` at a bounded work interval across candidate changes and within long instruction sequences. Count failed comparisons as work. On interruption stop immediately and return `MatchError::Interrupted`. The PyO3 adapter saves the exception from the interpreter's signal check and re-raises that same exception. Propagate allocation failures as `MemoryError`. Never retry either failure.
+4. **Python operations.** Route module and compiled `search`, `match` and `fullmatch` through the same core operation. Add `prefixmatch` on both surfaces on 3.15. A miss returns `None`. A hit returns a `Match` holding `re`, `string`, `pos`, `endpos` and an owned group-zero span. Support `group`, `start`, `end` and `span` with omitted group or group zero. Reject missing groups with `IndexError`. Both `lastindex` and `lastgroup` are `None`. No borrowed view escapes the call.
+
+#### Acceptance cases
+
+Use the same expected spans in core tests and the [isolated Python fixture](tests/cpython/literal_checks.py). Exercise text and bytes, including invalid UTF-8 bytes and supplementary code points.
+
+| Case | Required observation |
+| --- | --- |
+| Search for `aab` in `aaab` | Retry at offset 1 after the partial match fails. Return `(1, 4)`. Prefix and full match miss. |
+| Match `ab` in `xaby` with bounds `(1, 3)` | All three modes give `(1, 3)`. Shortening the window to `(1, 2)` makes all three miss. |
+| Empty pattern on `abc` with bounds `(2, 1)` | Prefix match returns `(2, 2)` and keeps both bounds. Search and full match miss. Clipping `(9, 9)` gives `(3, 3)` in all modes. |
+| Search for an empty pattern on `abc` starting at 1 with an empty result forbidden at 1 | The core returns `(2, 2)`. Forbidding the only candidate at the end of the subject exhausts search. |
+| Start anchors at offset 2 in `a\nb` | `\Ab` and `^b` miss. `(?m:^b)` can see the preceding newline and succeeds. |
+| End anchors on `ab\nx` with bounds `(1, 3)` | `b$` matches before the final visible newline but fails full match. `b\Z` misses until `endpos=2`. Check `\z` as a strict end on 3.14 and later. |
+| Interrupt a long miss and a long single-candidate match | Force a later poll to fail in each Rust test. Confirm no further polls, no partial record and successful reuse of the same program. In a supervised Python child, raise a distinctive exception from a signal handler during matching and verify its identity and normal child completion. |
+
+#### Release checks and measurements
+
+Run `python -I tests/cpython/literal_checks.py host` on each [pin](tests/cpython/versions.toml) to verify the expectations today. When the VM lands, run both `host` and `wheel` modes from [the suite runner](tests/cpython/run_suite.py) outside the checkout. Update [the compiler fixture](tests/cpython/compile_checks.py) to require a pattern on valid inputs. Include negative execution checks for unsupported programs and retain the isolated routing probes.
+
+Before tagging `0.3.0`, extend [the reporter](tests/cpython/report.py) and its self-tests to require all five 0.2 targets and these four [0.3 targets](tests/cpython/coverage.toml) on every pin. A missing, skipped, unsupported or failing target blocks release.
+
+| Official case under `ReTests` | What it verifies |
+| --- | --- |
+| `test_compile` | Pattern type, recompilation identity and invalid input |
+| `test_large_search` | Zero-width `$` at the subject end and full-width offsets. Record the actual input size used by the upstream memory decorator. |
+| `test_sre_character_literals` | Text literals, escaped code points and invalid escape diagnostics |
+| `test_sre_byte_literals` | Raw bytes, octal and hexadecimal escapes and invalid escape diagnostics |
+
+Keep running the complete suite under the [regression rules](#development-and-release-criteria) against the latest qualifying 0.2.x release. Two tests cover more than their names suggest. `test_search_coverage` needs `\s` and a capturing group in 0.4. The timed `test_search_anchor_at_beginning` also exercises splitting, iteration and substitution through 0.8. Both remain package tests. Publish all five reports and record verified gains in the reviewed baseline.
+
+For the first [performance measurements](#performance-and-memory-budgets), use precompiled `BUG-` on 32 B, 4 KiB and 1 MiB ASCII, multibyte text and raw bytes. Put the literal at the end or omit it. Verify spans before timing. Compare stdlib and the VM in fresh processes, including Python conversion and match construction. Report three round medians, dispersion, peak resident memory, input sizes, interpreter, platform, build and reproduction command. Default execution uses the VM in 0.3. Record these measurements as a baseline and retain the 1.0 workloads and thresholds for release qualification.

@@ -1,0 +1,99 @@
+"""Phase 0.3 contract. Run with python -I literal_checks.py host or wheel."""
+
+import sys
+import unittest
+
+if sys.argv[1:] == ["host"]:
+    import re
+elif sys.argv[1:] == ["wheel"]:
+    import recurs as re
+else:
+    raise SystemExit("expected host or wheel")
+
+
+class LiteralChecks(unittest.TestCase):
+    def test_pattern(self):
+        for source, flags in [("ab", re.UNICODE), (b"ab", 0)]:
+            p = re.compile(source)
+            self.assertIsInstance(p, re.Pattern)
+            self.assertIs(p.pattern, source)
+            self.assertEqual((p.flags, p.groups, p.groupindex), (flags, 0, {}))
+            self.assertIs(re.compile(p), p)
+            self.assertIs(re.search(p, source).re, p)
+            with self.assertRaises(ValueError):
+                re.compile(p, re.M)
+        # Compilation still exposes metadata for programs outside the literal VM.
+        p = re.compile(r"(?P<word>ab)+")
+        self.assertEqual((p.groups, p.groupindex), (1, {"word": 1}))
+
+    def test_module(self):
+        for source, subject in [("ab", "xab"), (b"ab", b"xab")]:
+            self.assertEqual(re.search(source, subject).span(), (1, 3))
+            self.assertIsNone(re.match(source, subject))
+            self.assertEqual(re.match(source, source + subject).span(), (0, 2))
+            self.assertIsNone(re.fullmatch(source, source + subject))
+            self.assertEqual(re.fullmatch(source, source).span(), (0, 2))
+        for obj in (re, re.Pattern):
+            self.assertEqual(hasattr(obj, "prefixmatch"), sys.version_info >= (3, 15))
+        if sys.version_info >= (3, 15):
+            self.assertEqual(re.prefixmatch("a", "ab").span(), (0, 1))
+            self.assertIsNone(re.compile("a").prefixmatch("ba"))
+
+    def test_windows(self):
+        # Each row specifies search, match and fullmatch spans in that order.
+        cases = [
+            ("aab", "aaab", 0, 4, (1, 4), None, None),
+            ("ab", "xaby", 1, 3, (1, 3), (1, 3), (1, 3)),
+            ("ab", "xaby", 1, 2, None, None, None),
+            ("ab", "ab", -5, 99, (0, 2), (0, 2), (0, 2)),
+            ("", "abc", 1, 2, (1, 1), (1, 1), None),
+            ("", "abc", 9, 9, (3, 3), (3, 3), (3, 3)),
+            ("", "abc", 2, 1, None, (2, 2), None),
+            (r"\Ab", "ab", 1, 2, None, None, None),
+            (r"\Ab", "a\nb", 2, 3, None, None, None),
+            (r"\Ab", "ba", 0, 2, (0, 1), (0, 1), None),
+            ("^b", "a\nb", 2, 3, None, None, None),
+            ("(?m:^b)", "a\nb", 2, 3, (2, 3), (2, 3), (2, 3)),
+            ("b$", "ab\nx", 1, 3, (1, 2), (1, 2), None),
+            ("(?m)b$", "ab\nx", 0, 4, (1, 2), None, None),
+            (r"b\Z", "ab\nx", 1, 3, None, None, None),
+            (r"b\Z", "ab\nx", 1, 2, (1, 2), (1, 2), (1, 2)),
+        ]
+        if sys.version_info >= (3, 14):
+            cases.append((r"b\z", "abc", 1, 2, (1, 2), (1, 2), (1, 2)))
+        for source, text, lo, hi, *expected in cases:
+            for pattern, subject in [(source, text), (source.encode(), text.encode())]:
+                p = re.compile(pattern)
+                for op, span in zip(
+                    (p.search, p.match, p.fullmatch), expected, strict=True
+                ):
+                    with self.subTest(pattern=pattern, bounds=(lo, hi), op=op):
+                        m = op(subject, lo, hi)
+                        if span is None:
+                            self.assertIsNone(m)
+                            continue
+                        self.assertIsInstance(m, re.Match)
+                        self.assertIs(m.re, p)
+                        self.assertIs(m.string, subject)
+                        self.assertEqual(m.pos, min(max(lo, 0), len(subject)))
+                        self.assertEqual(m.endpos, min(max(hi, 0), len(subject)))
+                        self.assertEqual(m.span(), span)
+                        self.assertEqual((m.start(0), m.end(0)), span)
+                        self.assertEqual(m.group(), subject[slice(*span)])
+                        self.assertEqual(m.group(0), m.group())
+                        self.assertEqual((m.lastindex, m.lastgroup), (None, None))
+
+    def test_subject_units(self):
+        for pattern, subject in [("🔧\ud800", "é🔧\ud800!"), (b"\xff\0", b"x\xff\0!")]:
+            m = re.search(pattern, subject)
+            self.assertEqual(m.span(), (1, 3))
+            self.assertEqual(m.group(), pattern)
+            with self.assertRaises(IndexError):
+                m.group(1)
+        for pattern, subject in [("x", b"x"), (b"x", "x")]:
+            with self.assertRaises(TypeError):
+                re.search(pattern, subject)
+
+
+if __name__ == "__main__":
+    unittest.main(argv=sys.argv[:1])
