@@ -1,6 +1,6 @@
 # recurs design — A Python-compatible regex engine written in Rust
 
-**Status** — [0.3.0 literal matcher preview](README.md). The standalone VM and Python wheel execute exact literals and anchors. The examples below also describe planned features that currently require CPython.
+**Status** — [0.5.0 matcher preview](README.md). The standalone VM and Python wheel execute literals, classes, anchors, alternatives, repeats, captures, lookaround, backreferences, conditionals and atomic groups. Case folding, word boundaries, complete Unicode classification, locale-dependent matching, iteration, splitting and replacement remain planned. The examples below also describe those features, which currently require CPython.
 
 ## 1. What callers can expect
 
@@ -667,6 +667,8 @@ Extend `Instruction::supported` in the [VM](crates/core/src/vm.rs) to cover thes
 5. **Possessive repeats.** Try each body greedily, allowing retries within the current attempt. At `Next`, commit that iteration even if the minimum has yet to be reached. On a failed attempt, undo its partial consumption and writes. Exit if the minimum is satisfied, otherwise fail the repeat. Respect the maximum and the [0.4 empty-iteration guard](#phase-04-branches-repeats-and-captures). Keep the last completed captures when a final attempt fails.
 
 **Conditions on open groups.** A repeated group can test itself. Its previous closing offset must reach the new opening offset. In `(?:((?(1)a|b))x)+`, the intervening `x` makes the condition false again. A failed lazy exit can leave an enclosing close visible to a condition when a higher-numbered capture already participated. Track that visibility separately from completed spans and `lastindex`. The [advanced fixture](tests/cpython/advanced_checks.py) checks both cases.
+
+**Known gap.** Results can differ from CPython when a condition tests a group that is still open and backtracking has abandoned an earlier close of that group. The VM reproduces the visible close for lazy repeats but not for every other retry, including ordered alternatives. For example, full match `((a|a(?(1)a|b)))` succeeds on `aa` and fails on `ab` in all five pinned hosts, while recurs does the opposite. Conditions on groups that have already closed are unaffected. The fixture does not cover this gap.
 
 **CPython 3.11 exception.** Use the corrected possessive capture behavior on every profile. CPython 3.11 lacks the [gh-101955](https://github.com/python/cpython/issues/101955) fix. When a later possessive iteration skips a group captured earlier, 3.11.14 can report a wrong span, accept a wrong match or raise `SystemError`. For example, `((x)|y|z)*+` on `xyz` raises there and returns the groups `('z', 'x')` on the other pins. This is a deliberate exception to [host-defined behavior](#proposed-support-matrix). The 3.11 suite has no upstream test for it, so the fixture records the 3.11 host results separately and requires the corrected results from the wheel.
 
