@@ -28,7 +28,7 @@ For example, the Rust compiler can tell you that `(?P<kind>BUG|BUS)-[0-9]{2,4}` 
 
 ## Python wheels
 
-Version 0.3.0 ships Linux x86-64 wheels. The [next release matrix](CONTRIBUTING.md#wheel-coverage) covers CPython 3.11–3.15 on x86-64 and ARM64 for Linux (glibc 2.28+ and musl 1.2+), macOS and Windows.
+Version 0.3.0 ships Linux x86-64 wheels. The [next release matrix](CONTRIBUTING.md#wheel-coverage) covers CPython 3.11–3.15 on Linux and Windows (x86-64 and ARM64) and macOS (Apple Silicon only). Linux wheels target glibc 2.28+ or musl 1.2+.
 
 ## Compatibility
 

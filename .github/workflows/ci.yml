@@ -34,7 +34,6 @@ jobs:
           - {runner: ubuntu-24.04, platform: musllinux_x86_64}
           - {runner: ubuntu-24.04-arm, platform: musllinux_aarch64}
           - {runner: macos-15, platform: macosx_arm64}
-          - {runner: macos-15-intel, platform: macosx_x86_64}
           - {runner: windows-2025, platform: win_amd64}
           - {runner: windows-11-arm, platform: win_arm64}
     steps:

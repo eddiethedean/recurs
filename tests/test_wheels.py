@@ -18,7 +18,6 @@ class WheelChecks(unittest.TestCase):
                 "manylinux_2_28_aarch64",
                 "musllinux_1_2_x86_64",
                 "musllinux_1_2_aarch64",
-                "macosx_10_12_x86_64",
                 "macosx_11_0_arm64",
                 "win_amd64",
                 "win_arm64",
@@ -37,6 +36,11 @@ class WheelChecks(unittest.TestCase):
     def test_missing_windows_arm(self):
         (self.dist / "recurs-1.2.3-cp311-cp311-win_arm64.whl").unlink()
         with self.assertRaisesRegex(ValueError, "win_arm64"):
+            check(self.dist, "1.2.3")
+
+    def test_reject_intel_mac(self):
+        (self.dist / "recurs-1.2.3-cp311-cp311-macosx_10_12_x86_64.whl").touch()
+        with self.assertRaisesRegex(ValueError, "x86_64"):
             check(self.dist, "1.2.3")
 
     def test_duplicate_mac_target(self):

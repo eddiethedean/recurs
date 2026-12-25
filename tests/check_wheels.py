@@ -11,7 +11,6 @@ PLATFORMS = {
     "manylinux_2_28_aarch64",
     "musllinux_1_2_x86_64",
     "musllinux_1_2_aarch64",
-    "macosx_*_x86_64",
     "macosx_*_arm64",
     "win_amd64",
     "win_arm64",
@@ -27,7 +26,7 @@ def check(directory, version, sdist=False):
     if sdist:
         expected.add(f"recurs-{version}.tar.gz")
     for file in directory.iterdir():
-        # macOS deployment targets vary by interpreter and CPU.
+        # macOS deployment targets can vary by interpreter.
         key = re.sub(r"-macosx_\d+_\d+_", "-macosx_*_", file.name)
         if not file.is_file() or key not in expected or "*" in file.name:
             raise ValueError(f"Unexpected or duplicate distribution: {file.name}")

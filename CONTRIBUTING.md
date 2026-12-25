@@ -45,13 +45,13 @@ Each run writes a Markdown dashboard, raw outcomes, subprocess logs, ownership, 
 
 ## Wheel coverage
 
-Pull requests, pushes to `main`, manual compatibility runs and releases build five GIL-enabled CPython wheels per row (3.11 through 3.15). Other branch pushes run the pinned Linux checks with locally built wheels.
+Pull requests, pushes to `main`, manual compatibility runs and releases build 35 wheels, one for each combination of seven targets and five GIL-enabled CPython versions (3.11 through 3.15). Other branch pushes run the pinned Linux checks with locally built wheels.
 
 | Target | x86-64 runner | ARM64 runner | Minimum runtime |
 | --- | --- | --- | --- |
 | Linux (glibc) | ubuntu-24.04 | ubuntu-24.04-arm | glibc 2.28 |
 | Linux (musl) | ubuntu-24.04 | ubuntu-24.04-arm | musl 1.2 |
-| macOS | macos-15-intel | macos-15 | See the deployment target in each filename |
+| macOS | — | macos-15 | See the deployment target in each filename |
 | Windows | windows-2025 | windows-11-arm | Native 64-bit Python for the target CPU |
 
 [cibuildwheel](cibuildwheel.toml) builds on the target CPU using the available CPython patch versions. Each installed wheel runs the compiler and literal fixtures. Linux builds use the manylinux_2_28 and musllinux_1_2 containers. The full compatibility suite installs the same manylinux x86-64 wheels on the five exact interpreter pins. This includes the Unix signal check.
@@ -66,4 +66,4 @@ To publish manually, run the Release workflow from `main` and enter the workspac
 
 After `v0.1.0`, CI requires a previous release baseline. A tag qualifies only when GitHub Actions shows a successful Release push run for that tag and commit with successful `crates` and `pypi` jobs. CI stops if it cannot verify a qualifying release. Patch releases compare against the highest earlier patch on the same line. New minor releases use the highest patch of the preceding minor, and new major releases use the latest release of the preceding major.
 
-The workflow verifies the Rust package and Python source build, runs compatibility CI, and checks all 40 wheels and the source archive. It publishes `recurs-core` to crates.io with the GitHub secret `CARGO_REGISTRY_TOKEN` and `recurs` to PyPI with `PYPI_API_TOKEN`. The PyO3 bindings are internal. Use a source install with Rust on platforms without wheels.
+The workflow verifies the Rust package and Python source build, runs compatibility CI, and checks all 35 wheels and the source archive. It publishes `recurs-core` to crates.io with the GitHub secret `CARGO_REGISTRY_TOKEN` and `recurs` to PyPI with `PYPI_API_TOKEN`. The PyO3 bindings are internal. Use a source install with Rust on platforms without wheels.

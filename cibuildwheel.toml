@@ -22,8 +22,3 @@ environment = { PATH = "$HOME/.cargo/bin:$PATH", MATURIN_PEP517_ARGS = "--locked
 [[tool.cibuildwheel.overrides]]
 select = "*-musllinux_*"
 environment = { PATH = "$HOME/.cargo/bin:$PATH", MATURIN_PEP517_ARGS = "--locked --compatibility musllinux_1_2" }
-
-# CPython 3.11 defaults to 10.9, but Rust requires macOS 10.12 on Intel.
-[[tool.cibuildwheel.overrides]]
-select = "cp311-macosx_x86_64"
-environment = { MACOSX_DEPLOYMENT_TARGET = "10.12", MATURIN_PEP517_ARGS = "--locked" }
