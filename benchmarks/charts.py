@@ -176,7 +176,7 @@ def detail(section, pairs, memory=False, previous=None):
         else "Median time per operation. Each pair uses its own scale. Shorter bars are faster. The ratio is recurs time ÷ re time."
     )
     if previous:
-        note = "Median recurs time per search on a common scale. Shorter bars are faster. The ratio is after ÷ before."
+        note = "Median recurs time per operation on a common scale. Shorter bars are faster. The ratio is after ÷ before."
     title = "PR 5 regression cases" if section == "Review cases" else section
     fig, ax, label, height = canvas(title, note, len(pairs), pairs[0]["re"], step)
     for x, text, color in [
@@ -258,6 +258,41 @@ def render(source, output, pdf, before=None):
         if before:
             baseline = read(before)
             save("changes", overview(pairs, baseline))
+            if "Indexed access" in sections:
+                # Exclude formatting, copying and pattern operations from the
+                # direct Match comparison. overview already checked row alignment.
+                def direct(rows):
+                    return [
+                        pair
+                        for pair in rows
+                        if pair["re"]["section"] == "Indexed access"
+                        or (
+                            pair["re"]["section"] == "Result access"
+                            and pair["re"]["operation"]
+                            in {
+                                "group",
+                                "named",
+                                "getitem",
+                                "groups",
+                                "groupdict",
+                                "start",
+                                "end",
+                                "span",
+                                "regs",
+                                "lastindex",
+                                "lastgroup",
+                            }
+                        )
+                    ]
+
+                save(
+                    "match-changes",
+                    detail(
+                        "Match access before and after optimization",
+                        direct(pairs),
+                        previous=direct(baseline),
+                    ),
+                )
             short = "Search · 32 B"
             if short in sections:
                 prior = [p for p in baseline if p["re"]["section"] == short]

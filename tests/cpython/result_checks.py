@@ -58,6 +58,47 @@ def result(m):
     return m.regs, m.groups(), m.groupdict(), m.lastindex, m.lastgroup, m.pos, m.endpos
 
 
+# Exercise the native descriptors directly, including reentrant argument conversion.
+ticket = recurs.fullmatch(r"(?P<tag>BUG)-(42)(x)?", "BUG-42")
+marker = object()
+assert ticket.groups(default=marker) == ticket.groups(marker) == ("BUG", "42", marker)
+empty_kwargs = {}
+assert ticket.groups(**empty_kwargs) == ("BUG", "42", None)
+assert ticket.span() is not ticket.span()
+assert str(inspect.signature(ticket.groups)) == "(default=None)"
+
+
+class Reentrant:
+    def __index__(self):
+        assert ticket.end("tag") == 3 and ticket.span(3) == (-1, -1)
+        return 2
+
+
+class BrokenKey:
+    def __hash__(self):
+        raise ValueError("hash error")
+
+
+for name in ("group", "start", "end", "span", "__getitem__"):
+    method = getattr(ticket, name)
+    assert method(Reentrant()) == method(2)
+    assert outcome(method, BrokenKey()) == (ValueError, "hash error")
+    assert outcome(method, None)[0] is IndexError
+    assert outcome(getattr(recurs.Match, name), object(), 1)[0] is TypeError
+assert ticket.group(1, Reentrant(), "tag", 3) == ("BUG", "42", "BUG", None)
+for invalid in (
+    lambda: ticket.groups(1, 2),
+    lambda: ticket.groups(None, default=marker),
+    lambda: ticket.groups(other=marker),
+    lambda: recurs.Match.groups(object()),
+    lambda: ticket.start(1, 2),
+    lambda: ticket.end(group=1),
+    lambda: ticket.span(other=1),
+    lambda: ticket.group(group=1),
+):
+    assert outcome(invalid)[0] is TypeError
+
+
 for s in [
     "ab",
     Text("ab"),

@@ -25,6 +25,7 @@ class Case(NamedTuple):
     hit: bool = True
     size: int = 0
     copies: int = 1
+    key: int | str | None = None
 
     def subject(self):
         if not self.size:
@@ -164,6 +165,20 @@ def cases():
         yield Case(
             "Result access", op, r"(?P<tag>[A-Z]+)-(?P<id>\d+)(x)?", "BUG-42", op
         )
+    for method in ("start", "end", "span"):
+        for key in (0, 1, "id", 3):
+            yield Case(
+                "Indexed access",
+                f"{method}({key!r})",
+                r"(?P<tag>[A-Z]+)-(?P<id>\d+)(x)?",
+                "BUG-42",
+                method,
+                key=key,
+            )
+    for op in ("m[1]", "m['id']"):
+        yield Case(
+            "Indexed access", op, r"(?P<tag>[A-Z]+)-(?P<id>\d+)(x)?", "BUG-42", op
+        )
     yield Case("Review cases", "Greedy retry miss", "((a?)(?(1)b|a))a", "aa", hit=False)
     yield Case(
         "Review cases",
@@ -300,6 +315,15 @@ def prepare(engine, case):
     compiled = m.compile(pattern)
     if case.section in ("Match and extract", "Extra access"):
         return extraction(compiled.fullmatch, text, case)
+    if case.section == "Indexed access":
+        match = compiled.fullmatch(text)
+        if op == "m[1]":
+            return lambda: match[1], None, 1
+        if op == "m['id']":
+            return lambda: match["id"], None, 1
+        method = getattr(match, op)
+        key = case.key
+        return lambda: method(key), None, 1
     if case.section == "Result access":
         match = compiled.fullmatch(text)
         if op == "pattern equality":
@@ -387,6 +411,7 @@ def validate(case):
             return value.replace("<recurs.Match", "<re.Match")
         if case.section in (
             "Result access",
+            "Indexed access",
             "Compilation",
             "Match and extract",
             "Extra access",

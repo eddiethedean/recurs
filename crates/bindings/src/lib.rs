@@ -1,3 +1,5 @@
+mod accessors;
+
 use pyo3::{
     exceptions::{PyImportError, PyIndexError, PyMemoryError, PyTypeError, PyValueError},
     ffi,
@@ -70,15 +72,6 @@ impl Drop for Match {
     }
 }
 
-// Distinguish an omitted group from an explicit None.
-struct Group<'a, 'py>(Option<Borrowed<'a, 'py, PyAny>>);
-impl<'a, 'py> FromPyObject<'a, 'py> for Group<'a, 'py> {
-    type Error = PyErr;
-    fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
-        Ok(Group(Some(value)))
-    }
-}
-
 // Let PyTuple::new consume a fallible iterator without an intermediate Vec.
 struct Value<'py>(PyResult<Bound<'py, PyAny>>);
 impl<'py> IntoPyObject<'py> for Value<'py> {
@@ -119,8 +112,7 @@ fn copy_range<'py>(
 
 impl Match {
     #[inline(always)]
-    fn index(&self, group: Group<'_, '_>) -> PyResult<usize> {
-        let Some(key) = group.0 else { return Ok(0) };
+    fn index(&self, key: Borrowed<'_, '_, PyAny>) -> PyResult<usize> {
         let py = key.py();
         // SAFETY: the key is live with the GIL. NULL asks CPython to clip
         // oversized integers, which are out of range for any capture.
@@ -135,14 +127,83 @@ impl Match {
                 return Ok(i as usize);
             }
         } else if !self.re.get().program.group_names().is_empty() {
-            if let Some(index) = self.re.get().index(py)?.dict.bind(py).get_item(key)? {
-                let i: usize = index.extract()?;
-                if i <= self.record.groups.len() {
-                    return Ok(i);
-                }
-            }
+            let names = self.re.get().index(py)?;
+            return pyo3::sync::critical_section::with_critical_section(
+                names.dict.bind(py),
+                || {
+                    // SAFETY: names.dict is owned by the pattern. With the GIL held,
+                    // consume the borrowed integer before executing any more Python.
+                    let index =
+                        unsafe { ffi::PyDict_GetItemWithError(names.dict.as_ptr(), key.as_ptr()) };
+                    if index.is_null() {
+                        if let Some(error) = PyErr::take(py) {
+                            return Err(error);
+                        }
+                    } else if unsafe { ffi::PyLong_CheckExact(index) } != 0 {
+                        let i = unsafe { ffi::PyLong_AsSsize_t(index) };
+                        if i == -1 {
+                            if let Some(error) = PyErr::take(py) {
+                                return Err(error);
+                            }
+                        }
+                        if (i as usize) <= self.record.groups.len() {
+                            return Ok(i as usize);
+                        }
+                    }
+                    Err(PyIndexError::new_err("no such group"))
+                },
+            );
         }
         Err(PyIndexError::new_err("no such group"))
+    }
+
+    fn groups<'py>(
+        &self,
+        py: Python<'py>,
+        default: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let text = self.string.bind(py);
+        if text.is_instance_of::<PyString>() {
+            // SAFETY: the checked Unicode string is live throughout extraction.
+            // Match offsets are code points and the C API returns an owned reference.
+            return PyTuple::new(
+                py,
+                self.record.groups.iter().map(|span| {
+                    Value(match span {
+                        Some(s) => unsafe {
+                            Bound::from_owned_ptr_or_err(
+                                py,
+                                ffi::PyUnicode_Substring(
+                                    text.as_ptr(),
+                                    s.start as isize,
+                                    s.end as isize,
+                                ),
+                            )
+                        },
+                        None => Ok(default.cloned().unwrap_or_else(|| py.None().into_bound(py))),
+                    })
+                }),
+            );
+        }
+        if text.is_exact_instance_of::<PyByteArray>() {
+            let buf = pyo3::buffer::PyBuffer::<u8>::get(text)?;
+            let bytes = buf
+                .as_slice(py)
+                .ok_or_else(|| PyTypeError::new_err("expected contiguous buffer"))?;
+            return PyTuple::new(
+                py,
+                self.record.groups.iter().map(|span| {
+                    Value(match span {
+                        Some(s) => copy_range(py, bytes, s.start, s.end),
+                        None => Ok(default.cloned().unwrap_or_else(|| py.None().into_bound(py))),
+                    })
+                }),
+            );
+        }
+        PyTuple::new(
+            py,
+            (0..self.record.groups.len()).map(|i| Value(self.value(py, i + 1, default))),
+        )
     }
 
     fn span_at(&self, i: usize) -> (isize, isize) {
@@ -214,90 +275,29 @@ impl Match {
         Ok(spans.clone_ref(py))
     }
 
-    #[pyo3(signature=(group=Group(None), /), text_signature="($self, group=0, /)")]
-    fn span(&self, group: Group<'_, '_>) -> PyResult<(isize, isize)> {
-        Ok(self.span_at(self.index(group)?))
-    }
-    #[pyo3(signature=(group=Group(None), /), text_signature="($self, group=0, /)")]
-    fn start(&self, group: Group<'_, '_>) -> PyResult<isize> {
-        Ok(self.span_at(self.index(group)?).0)
-    }
-    #[pyo3(signature=(group=Group(None), /), text_signature="($self, group=0, /)")]
-    fn end(&self, group: Group<'_, '_>) -> PyResult<isize> {
-        Ok(self.span_at(self.index(group)?).1)
-    }
     fn __getitem__<'py>(
         &self,
         py: Python<'py>,
-        key: Group<'_, 'py>,
+        key: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.value(py, self.index(key)?, None)
-    }
-    #[pyo3(signature=(*groups))]
-    fn group<'py>(
-        &self,
-        py: Python<'py>,
-        groups: &Bound<'py, PyTuple>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let mut keys = groups.iter_borrowed();
-        match groups.len() {
-            0 => self.value(py, 0, None),
-            1 => self.__getitem__(py, Group(keys.next())),
-            _ => Ok(PyTuple::new(
-                py,
-                keys.map(|key| Value(self.__getitem__(py, Group(Some(key))))),
-            )?
-            .into_any()),
+        // Prefer exact integer keys for subscripting. Other indices and
+        // names keep the shared resolver, including __index__ callbacks.
+        // SAFETY: the GIL and key are held for this call.
+        if unsafe { ffi::PyLong_CheckExact(key.as_ptr()) } != 0 {
+            let i = unsafe { ffi::PyLong_AsSsize_t(key.as_ptr()) };
+            if i == -1 {
+                if let Some(e) = PyErr::take(py) {
+                    if !e.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) {
+                        return Err(e);
+                    }
+                }
+            }
+            if (i as usize) <= self.record.groups.len() {
+                return self.value(py, i as usize, None);
+            }
+            return Err(PyIndexError::new_err("no such group"));
         }
-    }
-    #[pyo3(signature=(default=None))]
-    fn groups<'py>(
-        &self,
-        py: Python<'py>,
-        default: Option<&Bound<'py, PyAny>>,
-    ) -> PyResult<Bound<'py, PyTuple>> {
-        let text = self.string.bind(py);
-        if text.is_instance_of::<PyString>() {
-            // SAFETY: the checked Unicode string is live throughout extraction.
-            // Match offsets are code points and the C API returns an owned reference.
-            return PyTuple::new(
-                py,
-                self.record.groups.iter().map(|span| {
-                    Value(match span {
-                        Some(s) => unsafe {
-                            Bound::from_owned_ptr_or_err(
-                                py,
-                                ffi::PyUnicode_Substring(
-                                    text.as_ptr(),
-                                    s.start as isize,
-                                    s.end as isize,
-                                ),
-                            )
-                        },
-                        None => Ok(default.cloned().unwrap_or_else(|| py.None().into_bound(py))),
-                    })
-                }),
-            );
-        }
-        if text.is_exact_instance_of::<PyByteArray>() {
-            let buf = pyo3::buffer::PyBuffer::<u8>::get(text)?;
-            let bytes = buf
-                .as_slice(py)
-                .ok_or_else(|| PyTypeError::new_err("expected contiguous buffer"))?;
-            return PyTuple::new(
-                py,
-                self.record.groups.iter().map(|span| {
-                    Value(match span {
-                        Some(s) => copy_range(py, bytes, s.start, s.end),
-                        None => Ok(default.cloned().unwrap_or_else(|| py.None().into_bound(py))),
-                    })
-                }),
-            );
-        }
-        PyTuple::new(
-            py,
-            (0..self.record.groups.len()).map(|i| Value(self.value(py, i + 1, default))),
-        )
+        self.value(py, self.index(key.as_borrowed())?, None)
     }
     #[pyo3(signature=(default=None))]
     fn groupdict<'py>(
@@ -631,6 +631,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.py().get_type::<UnsupportedFeature>(),
     )?;
     m.add_class::<Match>()?;
+    accessors::register(m.py())?;
     m.add_class::<Compiled>()?;
     m.add_function(wrap_pyfunction!(compile, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
