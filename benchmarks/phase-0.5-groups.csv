@@ -1,0 +1,49 @@
+section,label,kind,round,before_ns,after_ns
+Result access,groups,text,1,37.47,33.06
+Result access,groups,text,2,38.8,31.84
+Result access,groups,text,3,38.57,32.95
+Result access,groups,text,4,38.92,32.32
+Result access,groups,text,5,37.29,32.69
+Result access,groups,text,6,37.74,31.92
+Result access,groups,text,7,37.54,32.23
+Result access,groups,text,8,38.68,33.49
+Result access,groups,text,9,37.94,32.97
+Result access,groups,text,10,38.15,33.46
+Result access,groups,text,11,37.64,32.46
+Result access,groups,text,12,41.84,35.71
+Match and extract,All groups,text,1,136.18,118.06
+Match and extract,All groups,text,2,125.35,117.79
+Match and extract,All groups,text,3,123.39,116.78
+Match and extract,All groups,text,4,127.61,116.47
+Match and extract,All groups,text,5,124.22,118.2
+Match and extract,All groups,text,6,127.73,123.77
+Match and extract,All groups,text,7,125.78,117.0
+Match and extract,All groups,text,8,129.02,118.93
+Match and extract,All groups,text,9,126.3,116.78
+Match and extract,All groups,text,10,125.69,119.51
+Match and extract,All groups,text,11,129.67,121.43
+Match and extract,All groups,text,12,133.92,115.83
+Match and extract,All groups,bytes,1,144.12,122.84
+Match and extract,All groups,bytes,2,138.61,126.92
+Match and extract,All groups,bytes,3,136.32,126.75
+Match and extract,All groups,bytes,4,138.82,126.32
+Match and extract,All groups,bytes,5,135.51,124.49
+Match and extract,All groups,bytes,6,135.17,127.93
+Match and extract,All groups,bytes,7,137.45,126.41
+Match and extract,All groups,bytes,8,137.31,122.41
+Match and extract,All groups,bytes,9,136.63,122.47
+Match and extract,All groups,bytes,10,137.34,125.36
+Match and extract,All groups,bytes,11,139.8,126.44
+Match and extract,All groups,bytes,12,136.19,127.92
+Match and extract,All groups,bytearray,1,195.72,193.83
+Match and extract,All groups,bytearray,2,200.24,185.36
+Match and extract,All groups,bytearray,3,200.62,219.89
+Match and extract,All groups,bytearray,4,202.25,188.88
+Match and extract,All groups,bytearray,5,201.76,198.5
+Match and extract,All groups,bytearray,6,193.1,194.78
+Match and extract,All groups,bytearray,7,229.58,197.72
+Match and extract,All groups,bytearray,8,206.41,195.66
+Match and extract,All groups,bytearray,9,202.12,185.57
+Match and extract,All groups,bytearray,10,219.53,184.28
+Match and extract,All groups,bytearray,11,203.11,196.73
+Match and extract,All groups,bytearray,12,205.8,202.07

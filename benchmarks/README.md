@@ -2,29 +2,34 @@
 
 ## 0.5.0 feature benchmarks
 
-[View all 19 charts as a PDF](phase-0.5/recurs-vs-re.pdf) · [Optimized measurements](phase-0.5.csv) · [Earlier measurements](phase-0.5-before.csv)
+[View all 21 charts as a PDF](phase-0.5/recurs-vs-re.pdf) · [Optimized measurements](phase-0.5.csv) · [Earlier measurements](phase-0.5-before.csv)
 
-Matching a text ticket and calling `groups()` took **128 ns**, down from 193 ns on the previous PR 5 wheel. Python’s `re` took 131 ns. Across 18 match-and-extract workloads, the new wheel was 1.33× faster than the previous wheel.
+On an existing text match, `groups()` took **33.72 ns**, down from 37.93 ns on the previous PR 5 wheel. Python’s `re` took 31.23 ns. The three position methods took 7.83 ns for `start()`, 7.88 ns for `end()` and 13.92 ns for `span()`. All 12 indexed position cases took 22–26% less time. Both numeric and named subscripts improved by about 7%.
 
-Both wheels ran the same 224 workloads on CPython 3.15.0. Each ratio is a geometric mean with equal weight per case. The first two columns compare each wheel with its own `re` run. The last column divides earlier recurs time by current recurs time.
+![Before and after timings for Match access](phase-0.5/match-changes.png)
+
+Both wheels ran the same 238 workloads on CPython 3.15.0. Each ratio is a geometric mean with equal weight per case. The first two columns compare each wheel with its own `re` run. The last column divides earlier recurs time by current recurs time.
 
 | Workload | Earlier recurs ÷ re | Current recurs ÷ re | Speedup |
 | --- | ---: | ---: | ---: |
-| Captures and assertions | 1.26× | 1.04× | 1.27× |
-| Cases with captures | 1.37× | 1.11× | 1.24× |
-| Branches and repeats | 1.40× | 1.04× | 1.37× |
-| Result access | 1.27× | 1.03× | 1.22× |
-| Direct Match access | 1.43× | 1.27× | 1.12× |
-| Match and extract | 1.46× | 1.09× | 1.33× |
-| Search · 32 B | 0.89× | 0.83× | 1.07× |
-| Search · 4 KiB | 0.30× | 0.15× | 2.05× |
-| Search · 1 MiB | 0.18× | 0.08× | 2.51× |
+| Captures and assertions | 1.06× | 1.05× | 1.01× |
+| Cases with captures | 1.16× | 1.12× | 1.02× |
+| Branches and repeats | 1.03× | 1.03× | 1.00× |
+| Result access | 1.04× | 0.92× | 1.13× |
+| Direct Match access | 1.28× | 1.02× | 1.25× |
+| Indexed access | 1.31× | 1.03× | 1.27× |
+| Match and extract | 1.09× | 1.05× | 1.04× |
+| Search · 32 B | 0.83× | 0.81× | 1.01× |
+| Search · 4 KiB | 0.15× | 0.15× | 1.01× |
+| Search · 1 MiB | 0.07× | 0.07× | 1.00× |
 
-The ten cases with captures are a subset of captures and assertions. They cover numbered, named and nested captures, capture inside a lookahead, and rollback on text and bytes. Direct Match access covers the eleven result operations from `group` through `lastgroup`. Those operations still take 27% longer than `re` on average. The broader result category also measures pattern equality, hashing, copying and other operations.
+The ten cases with captures are a subset of captures and assertions. They cover numbered, named and nested captures, capture inside a lookahead, and rollback on text and bytes. Direct Match access covers the eleven result operations from `group` through `lastgroup`. The broader result category also measures pattern equality, hashing, copying and other operations.
 
-[Short searches](phase-0.5/short-changes.png) improved in all 12 cases and all 12 met the [1.05× latency target](../design.md#performance-and-memory-budgets). For eligible one-byte inputs, the matcher scans for the first literal byte in chunks bounded by the interrupt budget. A false prefix with more than 64 candidate starts remaining switches the scan to a full substring finder. This avoids repeated first-byte checks on dense inputs while keeping short searches inexpensive.
+Indexed access covers positions for group zero, the first capture, the named group `id` and the unmatched third group, plus two subscripts. The indexed position cases call a saved method through a Python lambda. The no-argument cases time the saved method directly. Compare the engines within each row.
 
-All workloads passed the result checks. The median range across rounds was 2.5% of the median for recurs and 4.7% for `re`. Treat small differences as inconclusive.
+The three-round run showed a slowdown when matching a `bytearray` and calling `groups()` immediately afterward, from 193.92 to 215.53 ns. A [12-round follow-up](phase-0.5-groups.csv) measured 202.19 and 195.22 ns respectively. Treat the combined result as inconclusive. Direct `groups()` on an existing text match improved in both runs, from 38.05 to 32.82 ns in the follow-up.
+
+All workloads passed the result checks. The median range across rounds was 2.6% of the median for recurs and 4.4% for `re`. Treat small differences as inconclusive.
 
 ![Time ratios for optimized recurs versus the earlier wheel](phase-0.5/changes.png)
 
@@ -43,13 +48,14 @@ The overview uses a logarithmic scale centered on equal time. Each step doubles 
 | Literal and repeated captures, delimiter misses and retries | [Capture runs](phase-0.5/capture-runs.png) |
 | Fresh matches on text, bytes and bytearray followed by extraction | [Match and extract](phase-0.5/match-and-extract.png) |
 | Unicode groups, unmatched defaults, multiple keys and large name tables | [Extra access](phase-0.5/extra-access.png) |
+| Indexed positions and subscripts | [Indexed access](phase-0.5/indexed-access.png) · [Changes in Match access](phase-0.5/match-changes.png) |
 | Groups, spans, attributes, formatting and pattern operations | [Result access](phase-0.5/result-access.png) |
 | PR 5 regressions with a greedy conditional, 5,000 skipped captures and million-byte possessive matches | [Time](phase-0.5/review-cases.png) · [Peak RSS](phase-0.5/review-memory.png) |
-| Literal and ticket searches across ASCII, multibyte text and bytes | [32 B](phase-0.5/search-32-b.png) · [4 KiB](phase-0.5/search-4-kib.png) · [1 MiB](phase-0.5/search-1-mib.png) · [Peak RSS](phase-0.5/memory.png) |
+| Literal and ticket searches across ASCII, multibyte text and bytes | [32 B](phase-0.5/search-32-b.png) · [32 B changes](phase-0.5/short-changes.png) · [4 KiB](phase-0.5/search-4-kib.png) · [1 MiB](phase-0.5/search-1-mib.png) · [Peak RSS](phase-0.5/memory.png) |
 
 ### Reproduce the comparison
 
-The [CSV](phase-0.5.csv) was measured on macOS arm64 with CPython 3.15.0, recurs commit 908bffc (earlier wheel 21dd25e), Rust 1.96.0 and maturin 1.14.1. The release profile uses full link-time optimization and one code generation unit. The installed release wheel runs outside the checkout’s import path. The runner uses only the standard library and the wheel. Use a GIL-enabled Python on macOS or Linux. Earlier supported interpreters skip unavailable features such as 3.15’s `prefixmatch` and 3.14’s strict end anchor.
+The [CSV](phase-0.5.csv) was measured on macOS arm64 with CPython 3.15.0, recurs commit 72366aa (earlier wheel 85ad460), Rust 1.96.0 and maturin 1.14.1. The release profile uses full link-time optimization and one code generation unit. The installed release wheel runs outside the checkout’s import path. The runner uses only the standard library and the wheel. Use a GIL-enabled Python on macOS or Linux. Earlier supported interpreters skip unavailable features such as 3.15’s `prefixmatch` and 3.14’s strict end anchor.
 
 ```sh
 python3.15 -m venv .venv
@@ -59,6 +65,10 @@ python3.15 -m venv .venv
 .venv/bin/python -I benchmarks/features.py --check
 .venv/bin/python -I benchmarks/features.py > target/features.csv
 ```
+
+For the earlier measurements, run this same version of `features.py` against a release wheel built from 85ad460. That revision predates the indexed cases. Both CSVs must contain the same rows in the same order.
+
+For the groups follow-up, run `python -I benchmarks/features.py recurs INDEX` once per wheel per round. Use indices 122, 215, 221 and 227 in this CPython 3.15 suite. Alternate which wheel runs first over 12 rounds per index. The first number in each worker’s output is the time in nanoseconds. The graphs retain the original three-round results.
 
 Render the charts with a separate plotting environment if needed. The checked-in graphs use Matplotlib 3.11.2.
 
@@ -73,7 +83,7 @@ target/plots/bin/python benchmarks/charts.py target/features.csv target/charts -
 - The [workload definitions](features.py) compare results before timing. Match checks include success or failure, spans, captured values, last group and window. The representation check normalizes the module name. Hash checks verify stability within an engine. Unsupported operations such as iteration, replacement and case-insensitive matching have no timing entries.
 - Each engine runs in three fresh processes per case. The order alternates. After calibration and warmup each worker takes the median of five timed batches. The CSV reports the three round medians, their median and their range in nanoseconds per operation. The Python callable overhead is included, which matters for very small operations. Process startup and input construction are outside timed batches.
 - Cold batches clear the cache before timing 128 distinct patterns. The churn case cycles through 2,048 patterns without clearing. Both append a four-digit suffix to the listed base pattern. Repeated compilation and module calls use the same pattern after warmup. Both engines can reuse cached programs. Diagnostics include clearing the cache and collecting warnings. Inline case folding is benchmarked only at compile time.
-- Matching includes Python dispatch, input conversion and result construction. Result access and extra access start with an existing match or compiled pattern. Match and extract creates a fresh match each time using a precompiled pattern. Ticket searches use `BUG-[0-9]+` with `BUG-42` at the end for hits. Literal searches use `BUG-`. Text sizes count UTF-8 bytes. The CSV units column counts code points or raw bytes.
+- Matching includes Python dispatch, input conversion and result construction. Result access, indexed access and extra access start with an existing match or compiled pattern. Match and extract creates a fresh match each time using a precompiled pattern. Ticket searches use `BUG-[0-9]+` with `BUG-42` at the end for hits. Literal searches use `BUG-`. Text sizes count UTF-8 bytes. The CSV units column counts code points or raw bytes.
 - Peak RSS is the maximum over the three workers in KiB and includes the interpreter, imports, setup and input. The charts convert it to MiB. It is a whole-process measurement. Small differences can reflect allocator and operating system behavior.
 
 ## Historical literal search benchmarks
