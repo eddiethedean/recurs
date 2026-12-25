@@ -429,7 +429,8 @@ Use identical interpreter pins and runner settings. Block newly failing or unsup
 | 0.1 | Build and import the wheel on all five runtimes. Run the standalone Rust tests. Establish a reviewed baseline for each official suite. Verify detection of a deliberate package failure, a hidden child failure and incorrect host-only attribution. Assign each incomplete case a target milestone. |
 | 0.2 | Pass the [compiler fixtures and release checks](#phase-02-parser-and-compiler) and all five assigned diagnostic tests on every pin. |
 | 0.3 | Pass the [literal VM fixtures and release checks](#phase-03-basic-vm-and-literals) and the four assigned package tests on every pin. |
-| 0.4–0.8 | Pass each milestone's fixtures and close its assigned cases before tagging the release. |
+| 0.4 | Pass the [branch, repeat and capture checks](#phase-04-branches-repeats-and-captures) and every assigned package test present in each pinned suite. |
+| 0.5–0.8 | Pass each milestone's fixtures and close its assigned cases before tagging the release. |
 | 0.9 | Complete public API, private compiler and robustness checks. Publish any remaining failing test IDs and their causes as blockers for 1.0. |
 | **1.0 and later** | **Pass the full official CPython `test_re` suite on 3.11–3.15** with both the baseline Rust VM and the default optimized wheels. Pass the supplemental tests and meet the performance and memory budgets. |
 
@@ -613,5 +614,37 @@ See the [recorded baseline](benchmarks/README.md). For the first [performance me
 #### Execution boundary
 
 - Execute explicit sets, inclusive ranges, negated sets and dot on all subject units. Dot excludes only LF unless its own scope enables `DOTALL`. Combine set members before applying outer negation.
-- Support `\d`, `\s`, `\w` and their complements inside and outside sets for ordinary bytes and ASCII-mode text. For default Unicode categories, cover ASCII input, including the additional whitespace characters U+001C–U+001F. Until 0.6 supplies versioned tables, reject a request that needs unavailable classification with `UnsupportedFeature`. Never silently apply ASCII rules to Unicode text.
+- Support `\d`, `\s`, `\w` and their complements inside and outside sets for ordinary bytes and ASCII-mode text. For default Unicode categories, cover ASCII input, including the additional whitespace characters U+001C–U+001F. If a default category needs to classify a non-ASCII code point, propagate `MatchError::Unsupported` as `UnsupportedFeature` until 0.6 supplies versioned tables. Explicit ranges such as `[0-9]` never need those tables.
 - Extend the [0.3 execution check](#phase-03-basic-vm-and-literals) to admit ordered branches, captures and greedy and lazy repeats. Check the whole program before matching. Even an unreachable assertion, backreference, conditional, atomic group or possessive repeat requires 0.5. Leave case folding, word boundaries and locale-dependent matching to 0.6. Keep iteration, splitting and replacement on their existing milestones.
+
+#### Implementation order
+
+1. **Choice stack.** Give the [VM](crates/core/src/vm.rs) an instruction pointer. At `Split`, save the target, subject offset and undo log position, then take the fall-through branch. Follow `Jump` to the join. On a mismatch, restore and resume the most recent choice. Treat a premature full match or a forbidden empty result at `Accept` as a mismatch. Only search may advance to a new start, and only after exhausting and clearing this candidate's state.
+2. **Capture log.** Give each group an opening offset and an optional completed span. Log overwritten values, including the previous `lastindex` on `Close`. Undo writes in reverse order. A later iteration that skips a group leaves its previous successful capture intact. Return an owned `MatchRecord` containing group zero, all optional spans in group order and the last group closed. Keep the [compiled program](crates/core/src/compiler.rs) immutable.
+3. **Repeat state.** On fresh entry initialize the slot for `Repeat`. On `Next` count a completed body and return to the repeat decision. Enforce the minimum before offering an exit and the maximum before entering the body. When both are legal, prefer the body for greedy repeats and the exit for lazy repeats. Save the other choice. Restore counts and iteration start offsets with the same checkpoints as captures, including when an outer loop reuses an inner slot.
+4. **Empty iterations.** Allow every mandatory iteration. Once the minimum is met, prevent a second consecutive optional iteration at the same offset after an empty one. Scope this guard to the active repeat and restore it on backtracking. Keep choices inside the empty iteration available so a later failure can select a consuming branch.
+5. **Python match access.** Resolve names through the pattern and numbers through the index protocol. Support `m[key]`, multi-argument `group`, `groups`, `groupdict`, `start`, `end`, `span` and `regs`. Include group zero in `regs`. Derive `lastgroup` from `lastindex`. Apply supplied defaults only to absent groups. Slice the original subject at access time, preserving byte offsets and releasing the buffer after each read.
+
+#### Acceptance cases
+
+Run `python -I tests/cpython/capture_checks.py host` on each [pin](tests/cpython/versions.toml). The [fixture](tests/cpython/capture_checks.py) checks spans as well as values so it can distinguish identical captures from different iterations. Mirror these cases in the standalone Rust tests.
+
+| Case | Expected result |
+| --- | --- |
+| `(a\|ab)` on `xab!` within `[1, 3)` | Search and prefix capture `a`. Full match retries at 1 and captures `ab`. All spans are absolute. |
+| Search for `(a)c\|b` in `ab` | Return `(1, 2)` with group 1 absent and no last group. |
+| `(?P<outer>(a)(b))(?P<tail>c)?` on `ab` | Group 1 closes last. Group 4 has span `(-1, -1)`. An empty participating group instead has equal, nonnegative offsets. |
+| Full match `(?P<keep>a)(?P<drop>b)?b` on `ab` | Giving back the optional `b` restores `lastindex=1` and `lastgroup="keep"`. |
+| Full match `(a(b)?)+b` on `abab` | Group 1 spans `(2, 3)`. Group 2 recovers its earlier span `(1, 2)` after the suffix forces a retry. |
+| Full match `(\|a)*` and `(\|a)*?` on `a` | Both consume the subject. The greedy repeat captures the final empty string at 1. The lazy repeat retains `a` at `(0, 1)`. |
+| Core search for `(\|a)` in `a` with `forbidden_empty=Some(0)` | Retry the consuming alternative at 0. Both group zero and group 1 span `0..1`. |
+
+Exercise the stack with 50,000 captured iterations and check counts of 65,535 and 65,536. Use checked arithmetic and fallible growth. Allocate for work performed, never for a declared maximum such as `a{0,4294967294}` on empty input. Count class scans, retries and undo operations toward the interrupt interval. Inject an interrupt during backtracking and a growth failure with choices pending. Both must abort immediately, leave the program reusable and reach Python as the original exception or `MemoryError`. Run potentially unbounded cases in a child with a timeout.
+
+#### Release checks
+
+During planning, [CI](.github/workflows/ci.yml) verifies the fixture against CPython. For 0.4.0, run it against both host and candidate in the [suite runner](tests/cpython/run_suite.py) and against each [platform wheel](cibuildwheel.toml). Update the [literal fixture](tests/cpython/literal_checks.py) to stop expecting rejection of newly supported instructions. Retain rejection tests for later syntax, including when the first branch matches or the subject is too short.
+
+Extend the [reporter](tests/cpython/report.py) and its [self-tests](tests/cpython/test_harness.py) to require the nine earlier cases plus the [0.4 targets](tests/cpython/coverage.toml) in the reviewed inventory for each pin. The 0.4 targets add 24 required cases on 3.11, 25 on 3.12–3.14 and 26 on 3.15. Upstream adds `test_character_set_none` in 3.12 and `test_prefixmatch_getitem` in 3.15. A missing, skipped, unsupported or failing required ID blocks release. Check IDs against the inventory independently of what the candidate collects.
+
+Keep the full upstream cases intact. `test_re_fullmatch` and both `REPEAT_ONE` mark regressions exercise assertions in 0.5. The fixture already checks the retries that work without assertions. `test_symbolic_groups` needs both conditional execution and Unicode identifiers in 0.6. Run every suite under the [regression rules](#development-and-release-criteria) against the latest qualifying 0.3.x release. Record verified gains in the [baseline](tests/cpython/baseline.json) and publish all five reports.
