@@ -1,13 +1,17 @@
-//! Compile Python regular expressions without an interpreter or a matcher.
+//! Compile Python regular expressions and execute literal patterns without an interpreter.
 #![forbid(unsafe_code)]
 mod analysis;
 mod compiler;
 mod parser;
 mod profile;
+mod vm;
+mod window;
 
 pub use analysis::{Bound, Width};
 pub use compiler::Program;
 pub use profile::Profile;
+pub use vm::{InterruptCheck, MatchError, MatchMode, MatchRecord, Request, Subject};
+pub use window::SearchWindow;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Source<'a> {

@@ -5,7 +5,7 @@ use crate::{
 };
 use std::{collections::BTreeMap, ops::Range};
 
-/// Immutable code and metadata. Each future VM invocation owns its counters.
+/// Immutable code and metadata. Each VM invocation owns its counters.
 #[derive(Debug)]
 pub struct Program {
     profile: Profile,
@@ -14,7 +14,8 @@ pub struct Program {
     groups: u32,
     names: BTreeMap<String, u32>,
     facts: Facts,
-    code: Vec<Instruction>,
+    pub(crate) code: Vec<Instruction>,
+    pub(crate) executable: bool,
     counters: usize,
 }
 impl Program {
@@ -47,17 +48,16 @@ impl Program {
     }
 }
 
-// The interpreter will consume these private operands starting in 0.3.
 #[allow(dead_code)]
 #[derive(Debug)]
-struct Instruction {
-    op: Op,
+pub(crate) struct Instruction {
+    pub(crate) op: Op,
     span: Range<usize>,
-    flags: u32,
+    pub(crate) flags: u32,
 }
 #[derive(Debug)]
 #[allow(dead_code)]
-enum Op {
+pub(crate) enum Op {
     Atom(Atom),
     Split(usize),
     Jump(usize),
@@ -220,10 +220,12 @@ pub(crate) fn emit(tree: Tree, facts: Facts) -> Program {
         names: tree.names,
         facts,
         code: vec![],
+        executable: false,
         counters: 0,
     };
     p.lower(&tree.root);
     p.push(&tree.root, Op::Accept);
+    p.executable = p.code.iter().all(Instruction::supported);
     debug_assert!(p.valid());
     p
 }

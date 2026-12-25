@@ -3,6 +3,7 @@
 import ast
 import importlib.util
 import json
+import multiprocessing
 import re
 import sys
 import unicodedata
@@ -255,4 +256,7 @@ def main(root, mode, output, package):
 
 
 if __name__ == "__main__":
+    # Give host and wheel the same process boundary on every interpreter.
+    # Fork would inherit the suite's profiler and live native pattern objects.
+    multiprocessing.set_start_method("spawn")
     main(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), sys.argv[4])

@@ -52,15 +52,22 @@ def run(out=None, *, package=PYTHON_PACKAGE):
 
 
 if __name__ == "__main__":
-    # Only the candidate must satisfy the new compiler contract.
+    # Only the candidate must satisfy the compiler and literal contracts.
     with tempfile.TemporaryDirectory() as cwd:
-        for mode in ("host", "wheel"):
-            subprocess.run(
-                [sys.executable, "-I", HERE / "compile_checks.py", mode],
-                cwd=cwd,
-                timeout=30,
-                check=True,
-            )
+        for fixture in ("compile_checks.py", "literal_checks.py"):
+            for mode in ("host", "wheel"):
+                subprocess.run(
+                    [sys.executable, "-I", HERE / fixture, mode],
+                    cwd=cwd,
+                    timeout=30,
+                    check=True,
+                )
+        subprocess.run(
+            [sys.executable, "-I", HERE / "interrupt_check.py"],
+            cwd=cwd,
+            timeout=10,
+            check=True,
+        )
     version, out = run()
     report(version, PINS[version], out, HERE / "baseline.json")
     if len(sys.argv) > 1:

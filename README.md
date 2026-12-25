@@ -1,23 +1,34 @@
-# recurs 0.2.0
+# recurs 0.3.0
 
-recurs is a Rust compiler for Python regular expressions. It parses text and byte patterns using the syntax rules of CPython 3.11 through 3.15. The Rust crate exposes the compiled program and its properties. The Python package exposes compiler diagnostics.
+recurs compiles Python regular expressions in Rust and runs literal searches on text and bytes. It follows the syntax rules of CPython 3.11 through 3.15.
 
-**This release is a compiler preview.** Matching, iteration and replacement are still in development. Use Python’s `re` for applications that need to run patterns.
+```python
+import recurs
+
+p = recurs.compile("BUG")
+m = p.search("🔧 BUG")
+assert m.span() == (2, 5)
+assert m.group() == "BUG"
+assert p.fullmatch("🔧 BUG", pos=2)
+assert recurs.match(rb"\A\xff", b"\xff!") is not None
+```
+
+**Literal matcher preview.** Use exact literals, escapes, noncapturing sequences and start or end anchors. More complex patterns can compile for inspection. Execution raises `UnsupportedFeature` for classes, dot, case folding, captures, alternation, repetition and advanced syntax. Iteration, splitting and replacement are still in development.
+
+Each Python call encodes the entire `str` subject, even when `pos` and `endpos` limit the match to one character. Calling `match` at every offset can therefore take quadratic time. Immutable `bytes` are borrowed directly. Other contiguous buffers are copied.
 
 ## Choose a package
 
-| Package | Install | What you can do in 0.2.0 |
+| Package | Install | What you can do in 0.3.0 |
 | --- | --- | --- |
-| [recurs-core for Rust](crates/core/README.md) | `cargo add recurs-core@0.2.0` | Inspect captures, width bounds and required literal prefixes without a Python interpreter. |
-| [recurs for Python](python/README.md) | `python -m pip install recurs==0.2.0` | Inspect syntax errors and warnings for the running interpreter. |
+| [recurs-core for Rust](crates/core/README.md) | `cargo add recurs-core@0.3.0` | Inspect compiled programs and execute literals with an interrupt callback. |
+| [recurs for Python](python/README.md) | `python -m pip install recurs==0.3.0` | Compile patterns, search subjects and inspect match spans. |
 
 For example, the Rust compiler can tell you that `(?P<kind>BUG|BUS)-[0-9]{2,4}` has one named capture, consumes 6 to 8 units and always starts with `BU`. Both packages use the same compiler, which has no external dependencies and never calls Python’s regex engine.
 
-In Python, `recurs.compile()` raises `UnsupportedFeature` after successful compilation because Python pattern objects are planned for 0.3. Unsupported syntax can raise the same exception, so it cannot confirm validity.
-
 ## Compatibility
 
-All five compiler tests assigned to 0.2 pass on each pinned CPython version. Most of the full `test_re` suite still requires features planned for later releases. See the [compatibility results](CONTRIBUTING.md#compatibility-baseline) and [roadmap](design.md#phase-02-parser-and-compiler).
+All nine tests assigned to 0.2 and 0.3 pass on each pinned CPython version. Most of the full `test_re` suite still requires features planned for later releases. See the [compatibility results](CONTRIBUTING.md#compatibility-baseline), [initial benchmarks](benchmarks/README.md) and [roadmap](design.md#phase-03-basic-vm-and-literals).
 
 The parser supports up to 96 nested groups. Unicode named escapes, group identifiers beyond Latin-1 and exact `DEBUG` output remain pending.
 
