@@ -421,8 +421,22 @@ impl Vm<'_> {
             remaining: 0,
         };
         let code = &self.0.code;
+        // A leading exact literal has no choices or capture writes to undo.
+        // Reject its misses before entering the backtracking loop.
+        let first = match code[0].op {
+            Op::Atom(Atom::Literal(unit)) => Some(unit),
+            _ => None,
+        };
         for start in self.candidates(r) {
             let (mut pc, mut at) = (0, start);
+            if let Some(unit) = first {
+                work.tick()?;
+                if at >= r.window.endpos || r.subject.unit(at) != unit {
+                    continue;
+                }
+                pc += 1;
+                at += 1;
+            }
             loop {
                 work.tick()?;
                 let ins = &code[pc];
