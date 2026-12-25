@@ -4,22 +4,27 @@
 
 [View all 19 charts as a PDF](phase-0.5/recurs-vs-re.pdf) · [Optimized measurements](phase-0.5.csv) · [Earlier measurements](phase-0.5-before.csv)
 
-Matching a text ticket and calling `groups()` fell from **887 ns to 193 ns** on CPython 3.15.0. Python’s `re` took 132 ns. Across the 18 match-and-extract cases, the new wheel was 4.02× faster than the preceding PR 5 wheel.
+Matching a text ticket and calling `groups()` took **128 ns**, down from 193 ns on the previous PR 5 wheel. Python’s `re` took 131 ns. Across 18 match-and-extract workloads, the new wheel was 1.33× faster than the previous wheel.
 
-Both wheels ran all 224 workloads, including the original 181 and 43 new cases. Each ratio is a geometric mean with equal weight per case. The first two columns compare each wheel with its own `re` run. The last column divides earlier recurs time by current recurs time.
+Both wheels ran the same 224 workloads on CPython 3.15.0. Each ratio is a geometric mean with equal weight per case. The first two columns compare each wheel with its own `re` run. The last column divides earlier recurs time by current recurs time.
 
 | Workload | Earlier recurs ÷ re | Current recurs ÷ re | Speedup |
 | --- | ---: | ---: | ---: |
-| Captures and assertions | 2.03× | 1.26× | 1.54× |
-| Result access | 2.66× | 1.27× | 2.13× |
-| Match and extract | 5.84× | 1.46× | 4.02× |
-| Search · 32 B | 1.03× | 0.89× | 1.17× |
-| Search · 4 KiB | 0.31× | 0.30× | 0.97× |
-| Search · 1 MiB | 0.18× | 0.18× | 1.01× |
+| Captures and assertions | 1.26× | 1.04× | 1.27× |
+| Cases with captures | 1.37× | 1.11× | 1.24× |
+| Branches and repeats | 1.40× | 1.04× | 1.37× |
+| Result access | 1.27× | 1.03× | 1.22× |
+| Direct Match access | 1.43× | 1.27× | 1.12× |
+| Match and extract | 1.46× | 1.09× | 1.33× |
+| Search · 32 B | 0.89× | 0.83× | 1.07× |
+| Search · 4 KiB | 0.30× | 0.15× | 2.05× |
+| Search · 1 MiB | 0.18× | 0.08× | 2.51× |
 
-[Short searches](phase-0.5/short-changes.png) improved on 12 of 12 controls. 10 met the [1.05× latency target](../design.md#performance-and-memory-budgets). The short path handles one-byte storage and a literal of up to 16 units, optionally followed by a greedy or possessive run of a single atom.
+The ten cases with captures are a subset of captures and assertions. They cover numbered, named and nested captures, capture inside a lookahead, and rollback on text and bytes. Direct Match access covers the eleven result operations from `group` through `lastgroup`. Those operations still take 27% longer than `re` on average. The broader result category also measures pattern equality, hashing, copying and other operations.
 
-All workloads passed the result checks. For the current comparison the median range across rounds was 3.2% of the median for recurs and 5.1% for `re`. Treat small differences as inconclusive.
+[Short searches](phase-0.5/short-changes.png) improved in all 12 cases and all 12 met the [1.05× latency target](../design.md#performance-and-memory-budgets). For eligible one-byte inputs, the matcher scans for the first literal byte in chunks bounded by the interrupt budget. A false prefix with more than 64 candidate starts remaining switches the scan to a full substring finder. This avoids repeated first-byte checks on dense inputs while keeping short searches inexpensive.
+
+All workloads passed the result checks. The median range across rounds was 2.5% of the median for recurs and 4.7% for `re`. Treat small differences as inconclusive.
 
 ![Time ratios for optimized recurs versus the earlier wheel](phase-0.5/changes.png)
 
@@ -44,7 +49,7 @@ The overview uses a logarithmic scale centered on equal time. Each step doubles 
 
 ### Reproduce the comparison
 
-The [CSV](phase-0.5.csv) was measured on macOS arm64 with CPython 3.15.0, recurs commit ad19d0c (earlier wheel f8d6e78), Rust 1.96.0 and maturin 1.14.1. The installed release wheel runs outside the checkout’s import path. The runner uses only the standard library and the wheel. Use a GIL-enabled Python on macOS or Linux. Earlier supported interpreters skip unavailable features such as 3.15’s `prefixmatch` and 3.14’s strict end anchor.
+The [CSV](phase-0.5.csv) was measured on macOS arm64 with CPython 3.15.0, recurs commit 908bffc (earlier wheel 21dd25e), Rust 1.96.0 and maturin 1.14.1. The release profile uses full link-time optimization and one code generation unit. The installed release wheel runs outside the checkout’s import path. The runner uses only the standard library and the wheel. Use a GIL-enabled Python on macOS or Linux. Earlier supported interpreters skip unavailable features such as 3.15’s `prefixmatch` and 3.14’s strict end anchor.
 
 ```sh
 python3.15 -m venv .venv
