@@ -24,8 +24,6 @@ concurrency:
 jobs:
   prepare:
     if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -35,7 +33,6 @@ jobs:
         with:
           python-version: '3.14'
       - name: Check the requested version against the workspace
-        id: version
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
         run: |
@@ -54,8 +51,6 @@ jobs:
               requested = tag[1:]
           if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", requested) or requested != version:
               raise SystemExit(f"Expected version {version}, got {requested}")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              print(f"version={version}", file=output)
           PY
       - name: Verify crates.io packaging
         if: github.event_name == 'push' || inputs.publish-crate
@@ -90,8 +85,6 @@ jobs:
           merge-multiple: true
           path: dist
       - name: Validate every distribution before publishing
-        env:
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           python -m pip install twine
           python tests/check_wheels.py dist --sdist

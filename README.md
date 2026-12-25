@@ -26,6 +26,10 @@ Each Python call encodes the entire `str` subject, even when `pos` and `endpos` 
 
 For example, the Rust compiler can tell you that `(?P<kind>BUG|BUS)-[0-9]{2,4}` has one named capture, consumes 6 to 8 units and always starts with `BU`. Both packages use the same compiler, which has no external dependencies and never calls Python’s regex engine.
 
+## Python wheels
+
+Version 0.3.0 ships Linux x86-64 wheels. The [next release matrix](CONTRIBUTING.md#wheel-coverage) covers CPython 3.11–3.15 on x86-64 and ARM64 for Linux (glibc 2.28+ and musl 1.2+), macOS and Windows.
+
 ## Compatibility
 
 All nine tests assigned to 0.2 and 0.3 pass on each pinned CPython version. Most of the full `test_re` suite still requires features planned for later releases. See the [compatibility results](CONTRIBUTING.md#compatibility-baseline), [initial benchmarks](benchmarks/README.md) and [roadmap](design.md#phase-03-basic-vm-and-literals).

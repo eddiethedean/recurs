@@ -22,7 +22,7 @@ Use `search` for the first match, `match` for a match at the start and `fullmatc
 python -m pip install recurs==0.3.0
 ```
 
-Use GIL-enabled CPython 3.11 through 3.15. The release provides Linux x86-64 wheels. On platforms without a compatible wheel, pip builds from source and needs a Rust toolchain with Cargo.
+Use GIL-enabled CPython 3.11 through 3.15. Version 0.3.0 provides Linux x86-64 wheels for glibc 2.34 or later. The next release targets x86-64 and ARM64 on Linux (glibc 2.28+ or musl 1.2+), macOS and Windows. On platforms without a compatible wheel, pip builds from source and needs a Rust toolchain with Cargo.
 
 If you used `rust-re` 0.1.0, install `recurs` and change `import rust_re` to `import recurs`.
 
