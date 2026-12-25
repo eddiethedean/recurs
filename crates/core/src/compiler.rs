@@ -73,6 +73,7 @@ pub(crate) enum Op {
     EnterAtomic,
     LeaveAtomic,
     Repeat {
+        single_unit: bool,
         slot: usize,
         min: u32,
         max: Option<u32>,
@@ -82,6 +83,46 @@ pub(crate) enum Op {
     Next(usize),
     Accept,
 }
+
+// CPython checks the remaining window before even a zero-minimum
+// REPEAT_ONE. Remember which bodies it treats as a single consuming unit.
+fn single_unit_repeat(node: &Node) -> bool {
+    match &node.kind {
+        Kind::Group(None, body) => single_unit_repeat(body),
+        Kind::Atom(Atom::Literal(_) | Atom::Dot | Atom::Set(..) | Atom::Category(_)) => true,
+        Kind::Alt(arms) => {
+            // Distinct literal and positive class arms collapse to a set.
+            // Identical arms instead leave an empty branch after their prefix.
+            fn member(mut arm: &Node) -> Option<&Atom> {
+                while let Kind::Group(None, inner) = &arm.kind {
+                    if inner.flags != arm.flags {
+                        return None;
+                    }
+                    arm = inner;
+                }
+                match &arm.kind {
+                    Kind::Atom(
+                        a @ (Atom::Literal(_) | Atom::Set(false, _) | Atom::Category(_)),
+                    ) => Some(a),
+                    _ => None,
+                }
+            }
+            let Some(first) = member(&arms[0]) else {
+                return false;
+            };
+            let mut distinct = false;
+            for arm in &arms[1..] {
+                let Some(atom) = member(arm) else {
+                    return false;
+                };
+                distinct |= atom != first;
+            }
+            distinct
+        }
+        _ => false,
+    }
+}
+
 impl Program {
     fn valid(&self) -> bool {
         let group = |g: u32| g > 0 && g <= self.groups;
@@ -197,6 +238,7 @@ impl Program {
                 let entry = self.push(
                     n,
                     Op::Repeat {
+                        single_unit: single_unit_repeat(body),
                         slot,
                         min: *min,
                         max: *max,
@@ -273,7 +315,8 @@ mod tests {
                 min: 1,
                 max: None,
                 mode: Mode::Lazy,
-                end: 4
+                end: 4,
+                single_unit: true,
             }
         ));
         assert!(matches!(

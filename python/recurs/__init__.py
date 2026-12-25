@@ -1,4 +1,4 @@
-"""Rust regex compiler and literal matcher preview."""
+"""Rust regex compiler and backtracking matcher preview."""
 
 import operator
 import sys
@@ -13,7 +13,7 @@ UnsupportedFeature = _native.UnsupportedFeature
 
 
 def _pending(*args, **kwargs):
-    raise UnsupportedFeature("operation unavailable in recurs 0.3")
+    raise UnsupportedFeature("operation unavailable in recurs 0.4")
 
 
 def _bound(value):
@@ -24,7 +24,7 @@ def _bound(value):
 
 
 class Pattern:
-    __slots__ = ("__weakref__", "_program", "_source")
+    __slots__ = ("__weakref__", "_groupindex", "_program", "_source")
     __new__ = __reduce_ex__ = _pending
     findall = finditer = split = sub = subn = scanner = _pending
 
@@ -42,7 +42,7 @@ class Pattern:
 
     @property
     def groupindex(self):
-        return MappingProxyType(self._program.groupindex)
+        return self._groupindex
 
     def __repr__(self):
         bits = self.flags & 0xFFFFFFFF
@@ -114,7 +114,7 @@ class Pattern:
             return None
         m = object.__new__(Match)
         m._re, m._string = self, string
-        m._pos, m._endpos, m._start, m._end = result
+        m._pos, m._endpos, m._regs, m._lastindex = result
         return m
 
     def search(self, string, pos=0, endpos=sys.maxsize):
@@ -130,16 +130,11 @@ class Pattern:
         prefixmatch = match
 
 
-def _check_group(group):
-    if hasattr(type(group), "__index__") and operator.index(group) == 0:
-        return
-    raise IndexError("no such group")
-
-
 class Match:
-    __slots__ = ("_end", "_endpos", "_pos", "_re", "_start", "_string")
+    __slots__ = ("_endpos", "_lastindex", "_pos", "_re", "_regs", "_string")
     __new__ = expand = _pending
-    lastindex = lastgroup = None
+    lastindex = property(lambda self: self._lastindex)
+    regs = property(lambda self: self._regs)
     re = property(lambda self: self._re)
     string = property(lambda self: self._string)
     pos = property(lambda self: self._pos)
@@ -151,21 +146,38 @@ class Match:
     def __deepcopy__(self, memo):
         return self
 
+    @property
+    def lastgroup(self):
+        if self.lastindex is not None:
+            for name, index in self.re.groupindex.items():
+                if index == self.lastindex:
+                    return name
+        return None
+
     def start(self, group=0, /):
-        _check_group(group)
-        return self._start
+        return self.span(group)[0]
 
     def end(self, group=0, /):
-        _check_group(group)
-        return self._end
+        return self.span(group)[1]
 
     def span(self, group=0, /):
-        _check_group(group)
-        return self._start, self._end
+        if hasattr(type(group), "__index__"):
+            index = operator.index(group)
+        elif self.re.groupindex:
+            index = self.re.groupindex.get(group, -1)
+        else:
+            index = -1
+        if not 0 <= index < len(self.regs):
+            raise IndexError("no such group")
+        return self.regs[index]
 
     def __getitem__(self, group):
-        _check_group(group)
-        bounds = slice(self._start, self._end)
+        return self._value(self.span(group), None)
+
+    def _value(self, span, default):
+        if span[0] == -1:
+            return default
+        bounds = slice(*span)
         if isinstance(self.string, str):
             return str.__getitem__(self.string, bounds)
         if isinstance(self.string, bytes):
@@ -182,14 +194,13 @@ class Match:
         return tuple(self[g] for g in groups)
 
     def groups(self, default=None):
-        return ()
+        return tuple(self._value(span, default) for span in self.regs[1:])
 
     def groupdict(self, default=None):
-        return {}
-
-    @property
-    def regs(self):
-        return (self.span(),)
+        return {
+            name: self._value(self.regs[index], default)
+            for name, index in self.re.groupindex.items()
+        }
 
 
 class Scanner:
@@ -264,6 +275,7 @@ def _compile(pattern, flags):
         raise UnsupportedFeature("DEBUG output is unavailable")
     result = object.__new__(Pattern)
     result._source, result._program = pattern, program
+    result._groupindex = MappingProxyType(program.groupindex)
     return result
 
 

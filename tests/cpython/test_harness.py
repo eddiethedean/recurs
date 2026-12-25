@@ -1,3 +1,4 @@
+import json
 import multiprocessing
 import re
 import sys
@@ -6,8 +7,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from fetch import HERE, PINS
 from reference import migrate, old_pin, publication_check, release_base
-from report import OWNERS, TARGETS, compare, milestone_errors
+from report import OWNERS, TARGETS, compare, milestone_errors, outcomes
 from subprocess_checks import check_children, supervise
 from worker import Results, Routing, probe_operations
 
@@ -18,21 +20,29 @@ def crash():
 
 class Checks(unittest.TestCase):
     def test_milestone_targets_require_pass(self):
-        cases = {
-            f"test.test_re.{key}": {"status": "pass"}
-            for key, target in TARGETS.items()
-            if target in ("0.2", "0.3")
-        }
-        self.assertEqual(len(cases), 9)
-        self.assertFalse(milestone_errors(cases))
-        for key in cases:
-            for status in ("unsupported", "fail", "skip"):
-                self.assertIn(
-                    key, milestone_errors({**cases, key: {"status": status}})[0]
-                )
-            missing = cases.copy()
-            del missing[key]
-            self.assertIn(key, milestone_errors(missing)[0])
+        history = json.loads((HERE / "baseline.json").read_text())
+        for version in PINS:
+            inventory = outcomes(history[version])
+            required = {
+                key: {"status": "pass"}
+                for key in inventory
+                if TARGETS.get(key.removeprefix("test.test_re."))
+                in ("0.2", "0.3", "0.4")
+            }
+            minor = int(version.split(".")[1])
+            self.assertEqual(len(required), 9 + 31 + (minor >= 12) + (minor >= 15))
+            self.assertFalse(milestone_errors(required, inventory))
+            for key in required:
+                for status in ("unsupported", "fail", "skip", "missing"):
+                    with self.subTest(version=version, key=key, status=status):
+                        candidate = required.copy()
+                        if status == "missing":
+                            del candidate[key]
+                        else:
+                            candidate[key] = {"status": status}
+                        errors = milestone_errors(candidate, inventory)
+                        self.assertEqual(len(errors), 1)
+                        self.assertIn(key, errors[0])
 
     def test_package_regression(self):
         key = "test.test_re.ReTests.test_constants"

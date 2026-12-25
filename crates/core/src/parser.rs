@@ -6,8 +6,8 @@ use std::ops::Range;
 
 pub(crate) const TEMPLATE: u32 = 1;
 pub(crate) const I: u32 = 2;
-const L: u32 = 4;
-const U: u32 = 32;
+pub(crate) const L: u32 = 4;
+pub(crate) const U: u32 = 32;
 const X: u32 = 64;
 const A: u32 = 256;
 const MODES: u32 = A | L | U;

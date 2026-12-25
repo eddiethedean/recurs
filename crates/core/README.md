@@ -1,13 +1,13 @@
-# recurs-core 0.3.0
+# recurs-core 0.4.0
 
 Compile Python regular expressions in Rust and inspect their structure without running a Python interpreter. The crate has zero external dependencies. Choose a CPython profile from 3.11 through 3.15 to select the syntax rules.
 
-**Literal matcher preview.** Execute literals and anchors on bytes or code points. Inspect richer programs at compile time. Unsupported instructions return `MatchError::Unsupported` before scanning.
+**Matcher preview.** Execute literals, anchors, dot, classes, ordered alternatives, greedy and lazy repeats, and capturing groups. Unsupported instructions such as lookaround and backreferences return `MatchError::Unsupported` before scanning. Default text categories such as `\w` also return that error when they need to classify a non-ASCII character. Explicit ranges work on all code points.
 
 ## Install
 
 ```sh
-cargo add recurs-core@0.3.0
+cargo add recurs-core@0.4.0
 ```
 
 ## Search a byte subject
@@ -22,8 +22,8 @@ impl InterruptCheck for Run {
 
 fn main() {
     let profile = Profile::for_python(3, 14).unwrap();
-    let program = compile(profile, Source::Bytes(b"BUG"), 0).result.unwrap();
-    let input = b"X BUG";
+    let program = compile(profile, Source::Bytes(b"BUG-([0-9]+)"), 0).result.unwrap();
+    let input = b"X BUG-42";
     let request = Request {
         subject: &Source::Bytes(input),
         window: SearchWindow::new(input.len(), 0, isize::MAX),
@@ -31,11 +31,16 @@ fn main() {
         mode: MatchMode::Search,
         forbidden_empty: None,
     };
-    assert_eq!(program.find(request, &mut Run).unwrap().unwrap().span, 2..5);
+    let found = program.find(request, &mut Run).unwrap().unwrap();
+    assert_eq!(found.span, 2..8);
+    assert_eq!(found.groups, [Some(6..8)]);
+    assert_eq!(found.lastindex, Some(1));
 }
 ```
 
-Use `MatchMode::Prefix` or `MatchMode::Full` to start only at the window's lower bound. Both modes require `next == window.pos` and return `MatchError::InvalidWindow` otherwise. The VM polls for interruptions during scans and long literal comparisons. An interrupted operation returns `MatchError::Interrupted`. The program remains reusable.
+Use `MatchMode::Prefix` or `MatchMode::Full` to start only at the window's lower bound. Both modes require `next == window.pos` and return `MatchError::InvalidWindow` otherwise. The VM polls for interruptions during scanning, matching and backtracking. An interrupted operation returns `MatchError::Interrupted`. Scratch allocation failure returns `MatchError::Memory`. The program remains reusable.
+
+In 0.4, `MatchRecord.span` holds group zero, `groups[i - 1]` holds the optional span of capture `i`, and `lastindex` identifies the last group closed. Ambiguous nested repeats can take exponential time. Use the interrupt callback to enforce a work budget.
 
 ## Inspect a byte pattern
 
@@ -90,4 +95,4 @@ Read `output.warnings` even when compilation fails. Warnings retain their source
 
 The crate was called `rust-re-core` in 0.1.0. Use `recurs_core` in Rust imports.
 
-[API documentation](https://docs.rs/recurs-core/0.3.0/recurs_core/) · [Compatibility results](https://github.com/eddiethedean/recurs/blob/v0.3.0/CONTRIBUTING.md#compatibility-baseline) · [MIT license](https://github.com/eddiethedean/recurs/blob/v0.3.0/LICENSE)
+[API documentation](https://docs.rs/recurs-core/0.4.0/recurs_core/) · [Compatibility results](https://github.com/eddiethedean/recurs/blob/v0.4.0/CONTRIBUTING.md#compatibility-baseline) · [MIT license](https://github.com/eddiethedean/recurs/blob/v0.4.0/LICENSE)

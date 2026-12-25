@@ -1,7 +1,7 @@
 use pyo3::{
     exceptions::{PyImportError, PyMemoryError, PyTypeError, PyValueError},
     prelude::*,
-    types::PyDict,
+    types::{PyDict, PyTuple},
 };
 use recurs_core::{
     ErrorKind, InterruptCheck, MatchError, MatchMode, Profile, Program, Request, SearchWindow,
@@ -46,6 +46,8 @@ impl Subject for Input<'_> {
     }
 }
 
+type MatchData<'py> = (usize, usize, Bound<'py, PyTuple>, Option<u32>);
+
 #[pyclass(frozen)]
 struct Compiled(Program);
 
@@ -71,15 +73,15 @@ impl Compiled {
         Ok(index)
     }
 
-    fn find(
+    fn find<'py>(
         &self,
-        py: Python<'_>,
+        py: Python<'py>,
         data: &[u8],
         wide: bool,
         pos: isize,
         endpos: isize,
         mode: &str,
-    ) -> PyResult<Option<(usize, usize, usize, usize)>> {
+    ) -> PyResult<Option<MatchData<'py>>> {
         let subject = Input {
             data,
             binary: self.0.is_bytes(),
@@ -101,10 +103,26 @@ impl Compiled {
         };
         let mut signals = Signals { py, pending: None };
         match self.0.find(request, &mut signals) {
-            Ok(result) => Ok(result.map(|m| (window.pos, window.endpos, m.span.start, m.span.end))),
+            Ok(None) => Ok(None),
+            Ok(Some(m)) => {
+                // Python object sizes and offsets are bounded by Py_ssize_t.
+                let spans = PyTuple::new(
+                    py,
+                    (0..m.groups.len() + 1).map(|i| {
+                        let span = if i == 0 {
+                            Some(&m.span)
+                        } else {
+                            m.groups[i - 1].as_ref()
+                        };
+                        span.map_or((-1, -1), |s| (s.start as isize, s.end as isize))
+                    }),
+                )?;
+                Ok(Some((window.pos, window.endpos, spans, m.lastindex)))
+            }
+            Err(MatchError::Memory) => Err(PyMemoryError::new_err("cannot grow regex VM state")),
             Err(MatchError::Interrupted) => Err(signals.pending.expect("signal exception")),
             Err(MatchError::Unsupported) => Err(UnsupportedFeature::new_err(
-                "pattern requires execution features beyond recurs 0.3",
+                "pattern requires execution features beyond recurs 0.4",
             )),
             Err(MatchError::WrongKind) => Err(PyTypeError::new_err("subject type mismatch")),
             Err(MatchError::InvalidWindow) => Err(PyValueError::new_err("invalid window")),

@@ -3,6 +3,7 @@ archs = ["native"]
 test-command = [
     'python -I "{project}/tests/cpython/compile_checks.py" wheel',
     'python -I "{project}/tests/cpython/literal_checks.py" wheel',
+    'python -I "{project}/tests/cpython/capture_checks.py" wheel',
 ]
 environment = { MATURIN_PEP517_ARGS = "--locked" }
 

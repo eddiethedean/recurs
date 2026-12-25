@@ -347,6 +347,10 @@ fn vm_modes_and_anchors() {
         ("ab", "xaby", 1, 3, [Some(1..3), Some(1..3), Some(1..3)]),
         ("ab", "xaby", 1, 2, [None, None, None]),
         ("", "abc", 2, 1, [None, Some(2..2), None]),
+        ("a*", "abc", 2, 1, [None, None, None]),
+        ("(?:a|b)*?", "abc", 2, 1, [None, None, None]),
+        ("(a)*", "abc", 2, 1, [None, Some(2..2), None]),
+        ("a*|()", "abc", 2, 1, [None, Some(2..2), None]),
         ("", "abc", 9, 9, [Some(3..3), Some(3..3), Some(3..3)]),
         (r"\Ab", "a\nb", 2, 3, [None, None, None]),
         ("^b", "a\nb", 2, 3, [None, None, None]),
@@ -406,7 +410,7 @@ fn vm_empty_guard_and_errors() {
         assert_eq!(got, if start == 1 { Some(2..2) } else { None });
     }
     assert_eq!(
-        ok("x[ab]").find(r, &mut Polls(0)),
+        ok("x(?=a)").find(r, &mut Polls(0)),
         Err(MatchError::Unsupported)
     );
     assert_eq!(
@@ -456,5 +460,167 @@ fn end_anchor_preserves_large_spans() {
         let subject = VirtualText(end);
         let r = request(&subject, (n - 1) as isize, isize::MAX);
         assert_eq!(p.find(r, &mut Polls(0)).unwrap().unwrap().span, end..end);
+    }
+}
+
+#[test]
+fn branch_order_windows_and_empty_retry() {
+    let text = Source::Text(&[120, 97, 98, 33]);
+    let p = ok("(a|ab)");
+    let mut r = request(&text, 1, 3);
+    for mode in [MatchMode::Search, MatchMode::Prefix, MatchMode::Full] {
+        r.mode = mode;
+        let m = p.find(r, &mut Polls(0)).unwrap().unwrap();
+        let end = if mode == MatchMode::Full { 3 } else { 2 };
+        assert_eq!(m.span, 1..end);
+        assert_eq!(m.groups, [Some(1..end)]);
+    }
+    let text = Source::Text(&[97]);
+    let mut r = request(&text, 0, 1);
+    r.forbidden_empty = Some(0);
+    let m = ok("(|a)").find(r, &mut Polls(0)).unwrap().unwrap();
+    assert_eq!(m.span, 0..1);
+    assert_eq!(m.groups, [Some(0..1)]);
+}
+
+#[test]
+fn undo_restores_captures_and_repeat_slots() {
+    for (pattern, text, groups, lastindex) in [
+        (
+            "(?P<outer>(a)(b))(?P<tail>c)?",
+            "ab",
+            vec![Some(0..2), Some(0..1), Some(1..2), None],
+            Some(1),
+        ),
+        (
+            "(?P<keep>a)(?P<drop>b)?b",
+            "ab",
+            vec![Some(0..1), None],
+            Some(1),
+        ),
+        ("(?:(a)b|a)c", "ac", vec![None], None),
+        ("(a)|ab", "ab", vec![None], None),
+        ("(a(b)?)+b", "abab", vec![Some(2..3), Some(1..2)], Some(1)),
+        (
+            "((a|ab){1,2}){2}c",
+            "abac",
+            vec![Some(2..3), Some(2..3)],
+            Some(1),
+        ),
+        ("((a)|b)*", "ab", vec![Some(1..2), Some(0..1)], Some(1)),
+        (
+            "(a{1,3}?)(a+)",
+            "aaaa",
+            vec![Some(0..1), Some(1..4)],
+            Some(2),
+        ),
+        (
+            "(a{1,3})(a+)",
+            "aaaa",
+            vec![Some(0..3), Some(3..4)],
+            Some(2),
+        ),
+        ("(|a){1,2}", "a", vec![Some(0..1)], Some(1)),
+        ("(|a)*", "a", vec![Some(1..1)], Some(1)),
+        ("(|a)*?", "a", vec![Some(0..1)], Some(1)),
+        ("((a)?){2,}", "a", vec![Some(1..1), Some(0..1)], Some(1)),
+        ("(a){0}()", "", vec![None, Some(0..0)], Some(2)),
+    ] {
+        let p = compile(profile(), Source::Bytes(pattern.as_bytes()), 0)
+            .result
+            .unwrap();
+        let subject = Source::Bytes(text.as_bytes());
+        let mut r = request(&subject, 0, isize::MAX);
+        r.mode = MatchMode::Full;
+        let m = p.find(r, &mut Polls(0)).unwrap().unwrap();
+        assert_eq!(m.span, 0..text.len());
+        assert_eq!(m.groups, groups, "{pattern}");
+        assert_eq!(m.lastindex, lastindex, "{pattern}");
+    }
+    let subject = Source::Text(&[97, 98]);
+    let m = ok("(a)c|b")
+        .find(request(&subject, 0, 2), &mut Polls(0))
+        .unwrap()
+        .unwrap();
+    assert_eq!(m.span, 1..2);
+    assert_eq!(m.groups, [None]);
+    assert_eq!(m.lastindex, None);
+}
+
+#[test]
+fn sets_dot_and_categories_use_local_flags() {
+    for (pattern, text, expected) in [
+        ("BUG-[0-9]+", "🔧 BUG-42", Ok(Some(2..8))),
+        (r"[\wé]", "é", Ok(Some(0..1))),
+        (r"[^\dA-Z]+", "7Z", Ok(None)),
+        (r"(?s:.)(?-s:.)", "\n\r", Ok(Some(0..2))),
+        (r"(?s:.)(?-s:.)", "\n\n", Ok(None)),
+        (r"(?a:\W\S\D)", "é\x1c٣", Ok(Some(0..3))),
+        (r"é\d\s", "é3\x1c", Ok(Some(0..3))),
+        (r"[\w-]", "é", Err(MatchError::Unsupported)),
+        (r"\s", "\u{a0}", Err(MatchError::Unsupported)),
+    ] {
+        let units = text.chars().map(u32::from).collect::<Vec<_>>();
+        let subject = Source::Text(&units);
+        let got = ok(pattern).find(request(&subject, 0, isize::MAX), &mut Polls(0));
+        assert_eq!(got.map(|m| m.map(|v| v.span)), expected, "{pattern}");
+    }
+    for pattern in [
+        r"a|(?=b)",
+        r"a|(b)\1",
+        r"a|(b)(?(1)c)",
+        r"a|(?>b)",
+        r"a|b++",
+        r"a|(?i:b)",
+        r"a|\b",
+    ] {
+        let p = ok(pattern);
+        for s in [&[][..], &[97][..]] {
+            assert_eq!(
+                p.find(request(&Source::Text(s), 0, 1), &mut Polls(0)),
+                Err(MatchError::Unsupported)
+            );
+        }
+    }
+}
+
+#[test]
+fn large_repeats_use_the_heap_and_grow_on_demand() {
+    let text = vec![97; 65536];
+    let subject = Source::Text(&text);
+    for (pattern, count) in [
+        ("(a)*", 50000),
+        ("(a){65535}", 65535),
+        ("(a){65536}", 65536),
+    ] {
+        let m = ok(pattern)
+            .find(request(&subject, 0, count), &mut Polls(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(m.groups, [Some(count as usize - 1..count as usize)]);
+    }
+    let r = request(&Source::Text(&[]), 0, 0);
+    assert_eq!(
+        ok("a{0,4294967294}")
+            .find(r, &mut Polls(0))
+            .unwrap()
+            .unwrap()
+            .span,
+        0..0
+    );
+}
+
+#[test]
+fn interrupt_backtracking_and_class_scans() {
+    for (p, units) in [
+        (ok("^(a|aa)+b"), vec![97; 16]),
+        (ok(&format!("[{}]", "b".repeat(5000))), vec![97]),
+    ] {
+        let subject = Source::Text(&units);
+        let r = request(&subject, 0, isize::MAX);
+        let mut polls = Polls(0);
+        assert_eq!(p.find(r, &mut polls), Err(MatchError::Interrupted));
+        assert_eq!(polls.0, 2);
+        assert_eq!(p.find(r, &mut polls), Ok(None));
     }
 }
