@@ -666,6 +666,8 @@ Extend `Instruction::supported` in the [VM](crates/core/src/vm.rs) to cover thes
 4. **Atomic groups.** At `EnterAtomic`, save the choice boundary. Permit retries inside the group until `LeaveAtomic`, then commit the consumed interval and captures. A later mismatch may still retry an enclosing branch or repeat. Restore entry state when the group exhausts its choices.
 5. **Possessive repeats.** Try each body greedily, allowing retries within the current attempt. At `Next`, commit that iteration even if the minimum has yet to be reached. On a failed attempt, undo its partial consumption and writes. Exit if the minimum is satisfied, otherwise fail the repeat. Respect the maximum and the [0.4 empty-iteration guard](#phase-04-branches-repeats-and-captures). Keep the last completed captures when a final attempt fails.
 
+**CPython 3.11 exception.** Use the corrected possessive capture behavior on every profile. CPython 3.11 lacks the [gh-101955](https://github.com/python/cpython/issues/101955) fix. When a later possessive iteration skips a group captured earlier, 3.11.14 can report a wrong span, accept a wrong match or raise `SystemError`. For example, `((x)|y|z)*+` on `xyz` raises there and returns the groups `('z', 'x')` on the other pins. This is a deliberate exception to [host-defined behavior](#proposed-support-matrix). The 3.11 suite has no upstream test for it, so the fixture records the 3.11 host results separately and requires the corrected results from the wheel.
+
 #### Acceptance cases
 
 Run `python -I tests/cpython/advanced_checks.py host` on each [pin](tests/cpython/versions.toml). The [fixture](tests/cpython/advanced_checks.py) checks absolute spans, participation, last-group metadata and diagnostics. Mirror the cases in Rust and include the core-only empty-match guard below.
@@ -679,6 +681,8 @@ Run `python -I tests/cpython/advanced_checks.py host` on each [pin](tests/cpytho
 | Full match `(a)?(?(1)b\|a)` on `a` | Giving back the optional capture changes the condition. Group 1 is absent and `lastindex` is `None`. |
 | Full match `(?>a\|ab)c` and `(?>(a\|ab)c)` on `abc` | The first fails. The second retries inside the group and captures `ab`. |
 | Full match `(aa\|a){2}+` and `(?>(aa\|a){2})` on `aa` | The possessive repeat commits to `aa` and cannot meet its minimum. The ordinary repeat inside the atomic group can retry and capture the second `a` at `(1, 2)`. |
+| Full match `(?:(a)\|(b)){2}+` on `ab` | The second iteration skips group 1, which keeps `(0, 1)`. The 3.11 host reports `(1, 1)`. |
+| Full match `(?:(a)\|b)*+\1` on `ab` | Group 1 keeps `a`, so the reference fails at the end. The 3.11 host matches. |
 | Core search for `(?=a)\|a` on `a` with `forbidden_empty=Some(0)` | Reject the empty result at the outer accept and retry the consuming branch at 0. |
 
 Exercise nested frames up to the parser limit without native recursion. Check the pinned large lookbehind case at width `2**21` and avoid allocating scratch space proportional to the declared width on short input. Poll for interrupts during long reference comparisons, retries and undo. Inject interruption and frame allocation failure with outer choices pending. Both must abort the request immediately, preserve the Python exception or raise `MemoryError`, and leave the program reusable.

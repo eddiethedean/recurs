@@ -118,6 +118,18 @@ class AdvancedChecks(unittest.TestCase):
         self.check_full(r"((a)?){2,}+", "a", ((1, 1), (0, 1)), 1)
         self.assertEqual(re.match(r"(?:.(?!D))++", "ABCDE").span(), (0, 2))
 
+    def test_possessive_skipped_captures(self):
+        # A later iteration that skips a group keeps its last completed span.
+        # CPython 3.11 lacks the gh-101955 fix and moves the start of that span.
+        # recurs uses the corrected result on every version.
+        broken = re.__name__ == "re" and sys.version_info < (3, 12)
+        kept = (1, 1) if broken else (0, 1)
+        self.check_full(r"(?:(a)|(b)){2}+", "ab", (kept, (1, 2)), 2)
+        if broken:
+            self.check_full(r"(?:(a)|b)*+\1", "ab", ((1, 1),), 1)
+        else:
+            self.check_full(r"(?:(a)|b)*+\1", "ab")
+
     def test_execution_boundary(self):
         for source, text, matches in [
             (r"a|(b)(?i:\1)", "a", True),
