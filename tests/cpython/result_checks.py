@@ -1,0 +1,225 @@
+"""Compare recurs’ captures and accessors with the host interpreter."""
+
+import gc
+import inspect
+import itertools
+import re
+import signal
+import sys
+import weakref
+
+import recurs
+
+for name in ("span", "start", "end"):
+    assert (
+        inspect.signature(getattr(recurs.Match, name)).parameters["group"].default == 0
+    )
+
+count = 0
+
+
+def compare(a, b, where):
+    global count
+    assert a == b, (where, a, b)
+    count += 1
+
+
+class Index:
+    def __index__(self):
+        return 1
+
+
+class Bad:
+    def __index__(self):
+        raise ValueError("bad index")
+
+
+class Text(str):
+    def __getitem__(self, i):
+        raise TypeError("overridden")
+
+
+class Data(bytes):
+    def __getitem__(self, i):
+        raise TypeError("overridden")
+
+
+def outcome(fn, *args):
+    try:
+        r = fn(*args)
+        return type(r), r
+    except (TypeError, ValueError, IndexError, OverflowError) as exc:
+        return type(exc), str(exc)
+
+
+def result(m):
+    if m is None:
+        return None
+    return m.regs, m.groups(), m.groupdict(), m.lastindex, m.lastgroup, m.pos, m.endpos
+
+
+for s in [
+    "ab",
+    Text("ab"),
+    "🔧λ",
+    "\ud800é",
+    Data(b"ab"),
+    b"ab",
+    bytearray(b"ab"),
+    memoryview(b"ab"),
+]:
+    for pat in [r"(?P<z>(.))(?P<a>.)(?P<missing>x)?", r"(.)(.)()"]:
+        p = pat if isinstance(s, str) else pat.encode()
+        x, y = (mod.fullmatch(p, s) for mod in (re, recurs))
+        compare(result(x), result(y), p)
+        assert y.regs is y.regs
+        assert list(x.groupdict()) == list(y.groupdict())
+        for key in [
+            0,
+            1,
+            2,
+            3,
+            4,
+            False,
+            True,
+            -1,
+            1 << 130,
+            -(1 << 130),
+            None,
+            "a",
+            "z",
+            "bad",
+            "missing",
+            1.0,
+            Index(),
+            Bad(),
+            {},
+            [],
+            slice(1),
+            ("z",),
+        ]:
+            for method in ["group", "start", "end", "span", "__getitem__"]:
+                compare(
+                    outcome(getattr(x, method), key),
+                    outcome(getattr(y, method), key),
+                    (p, key, method),
+                )
+        default = object()
+        compare(x.groups(default=default), y.groups(default=default), p)
+        compare(x.groupdict(default=default), y.groupdict(default=default), p)
+        for keys in [(), (1, 2, 3, 2), (1, 1, "a", 0), ("bad", 1)]:
+            compare(outcome(x.group, *keys), outcome(y.group, *keys), keys)
+
+buf = bytearray(b"abcdef")
+ms = [m.search(b"(?P<slice>bc)(def)", buf) for m in (re, recurs)]
+for value in [b"", b"!", b"bb", b"abcdefg", b"ghi", b"12345678"]:
+    buf[:] = value
+    compare(*map(result, ms), value)
+
+
+class Mutable(bytearray):
+    pass
+
+
+def cycle():
+    subject = Mutable(b"ab")
+    subject.match = recurs.match(b"(?P<g>ab)", subject)
+    assert subject.match.lastgroup == "g" and subject.match.regs[1] == (0, 2)
+    return weakref.ref(subject)
+
+
+ref = cycle()
+gc.collect()
+assert ref() is None
+
+
+def check(p, s, windows):
+    host, trial = re.compile(p), recurs.compile(p)
+    for left, right in windows:
+        for op in ["fullmatch", "match", "search"]:
+            x = result(getattr(host, op)(s, left, right))
+            y = result(getattr(trial, op)(s, left, right))
+            compare(x, y, (p, s[:40], left, right, op))
+
+
+samples = ["".join(row) for n in range(6) for row in itertools.product("ab", repeat=n)]
+for pat in [
+    r"(a+)(a+)",
+    r"(?P<x>a+)(b)?(?(2)a|b)",
+    r"(?:(a+)b|a+)",
+    r"((a*)(?(1)b|a))a",
+    r"(?=(a+))\1",
+    r"(?!(a+)b)a+",
+    r"((a+)b?)*c|a+",
+    r"(?>((a+)b|a))a",
+    r"(a+)\1",
+    r"([a-b]+)b\1",
+    r"(?<=(a))([ab]+)",
+    r"([a-z]+):([0-9]+)",
+    r"(a)*+b|a+",
+    r"(?:(a)*+b)+",
+    r"(?:(a)++b|a+)",
+    r"(?P<keep>a)(?P<last>b)?+(?(2)a|b)",
+    r"(?:(a){0,2}+b)*",
+    r"(?:(a)++|b)++a|a+",
+    r"(?:(a)*+b)*+a",
+    r"(?:((a)*+)b)?a+",
+    r"(.?)(a+)\2",
+    r"(?:(a+)|b)*a",
+    r"([a-z]+)(a*)b",
+    r"((?:a+|a)(b)*)a",
+    r"(?:(a+)a)*ab",
+    r"((a+)(?(1)b|a))a",
+    r"((a+)(?(2)b|a))a",
+]:
+    for s in samples:
+        windows = [(0, len(s)), (1, len(s)), (len(s), 0)]
+        check(pat, s, windows)
+        check(pat.encode(), s.encode(), windows)
+
+for atom, c in [
+    ("a", "a"),
+    ("[a-z]", "a"),
+    ("[^b]", "a"),
+    (".", "a"),
+    (r"\w", "a"),
+    ("🔧", "🔧"),
+    ("[α-ω]", "λ"),
+]:
+    for opt in ["*+", "++", "?+", "{2,5}+", "{0,0}+", "{3,}+"]:
+        for n in [0, 1, 2, 5, 15, 16, 17, 31, 32, 33, 4095, 4096, 4097]:
+            s = c * n + "!"
+            p = f"(?P<a>{atom}){opt}(!)|(.+)"
+            check(p, s, [(0, len(s)), (0, n), (1, n)])
+            if c == "a":
+                check(p.encode(), s.encode(), [(0, len(s)), (0, n), (1, n)])
+
+# Re-enter the same pattern while the outer search is interrupted.
+pat = recurs.compile(b"^(a|aa)+b")
+called = False
+
+
+def callback(*_):
+    global called
+    assert pat.fullmatch(b"aab").span(1) == (1, 2)
+    called = True
+    raise InterruptedError("stop")
+
+
+if hasattr(signal, "setitimer"):
+    signal.signal(signal.SIGALRM, callback)
+    signal.setitimer(signal.ITIMER_REAL, 0.01)
+    try:
+        pat.fullmatch(b"a" * 48)
+    except InterruptedError:
+        pass
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    assert called
+    assert pat.fullmatch(b"ab").groups() == (b"a",)
+
+print(
+    sys.version.split()[0],
+    count,
+    "comparisons passed",
+)

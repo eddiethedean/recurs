@@ -6,6 +6,8 @@ test-command = [
     'python -I "{project}/tests/cpython/capture_checks.py" wheel',
     'python -I "{project}/tests/cpython/advanced_checks.py" wheel',
     'python -I "{project}/tests/cpython/optimization_checks.py"',
+    'python -I "{project}/tests/cpython/linear_checks.py"',
+    'python -I "{project}/tests/cpython/result_checks.py"',
 ]
 environment = { MATURIN_PEP517_ARGS = "--locked" }
 

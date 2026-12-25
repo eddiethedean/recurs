@@ -40,6 +40,8 @@ fn main() {
 
 Use `MatchMode::Prefix` or `MatchMode::Full` to start only at the window's lower bound. Both modes require `next == window.pos` and return `MatchError::InvalidWindow` otherwise. The VM polls for interruptions during scanning, matching and backtracking. An interrupted operation returns `MatchError::Interrupted`. Scratch allocation failure returns `MatchError::Memory`. The program remains reusable.
 
+For small capture patterns the VM can reuse temporary buffers on the calling thread. It keeps at most 64 KiB of vector capacity after a normal return. Nested searches use independent buffers, and each result owns its spans. The compiler can also select a one-pass path for anchored matches with unambiguous capture boundaries. Short one-byte searches for a literal with an optional terminal run can skip VM setup.
+
 `MatchRecord.span` holds group zero, `groups[i - 1]` holds the optional span of capture `i`, and `lastindex` identifies the last group closed. Ambiguous nested repeats can take exponential time. Use the interrupt callback to enforce a work budget.
 
 ## Inspect a byte pattern

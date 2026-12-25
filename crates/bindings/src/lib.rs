@@ -1,7 +1,8 @@
 use pyo3::{
-    exceptions::{PyImportError, PyMemoryError, PyTypeError, PyValueError},
+    exceptions::{PyImportError, PyIndexError, PyMemoryError, PyTypeError, PyValueError},
+    ffi,
     prelude::*,
-    types::{PyBytes, PyDict, PyMappingProxy, PyString, PyStringData, PyTuple},
+    types::{PyByteArray, PyBytes, PyDict, PyMappingProxy, PyString, PyStringData, PyTuple},
 };
 use recurs_core::{
     ErrorKind, InterruptCheck, MatchError, MatchMode, Profile, Program, Request, SearchWindow,
@@ -50,7 +51,7 @@ impl Subject for Input<'_> {
 #[pyclass(frozen, module = "recurs")]
 struct Match {
     #[pyo3(get)]
-    re: Py<PyAny>,
+    re: Py<Compiled>,
     #[pyo3(get)]
     string: Py<PyAny>,
     #[pyo3(get)]
@@ -59,6 +60,112 @@ struct Match {
     endpos: usize,
     record: recurs_core::MatchRecord,
     spans: pyo3::sync::PyOnceLock<Py<PyTuple>>,
+}
+
+// Distinguish an omitted group from an explicit None.
+struct Group<'a, 'py>(Option<Borrowed<'a, 'py, PyAny>>);
+impl<'a, 'py> FromPyObject<'a, 'py> for Group<'a, 'py> {
+    type Error = PyErr;
+    fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        Ok(Group(Some(value)))
+    }
+}
+
+// Let PyTuple::new consume a fallible iterator without an intermediate Vec.
+struct Value<'py>(PyResult<Bound<'py, PyAny>>);
+impl<'py> IntoPyObject<'py> for Value<'py> {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+    fn into_pyobject(self, _: Python<'py>) -> PyResult<Self::Output> {
+        self.0
+    }
+}
+
+// Snapshot only the requested range. Re-fetch on every group access because
+// a mutable subject may have been resized or changed since matching.
+fn copy_array<'py>(s: &Bound<'py, PyAny>, start: usize, end: usize) -> PyResult<Bound<'py, PyAny>> {
+    let py = s.py();
+    let buffer = pyo3::buffer::PyBuffer::<u8>::get(s)?;
+    let bytes = buffer
+        .as_slice(py)
+        .ok_or_else(|| PyTypeError::new_err("expected contiguous buffer"))?;
+    let slice = &bytes[start.min(bytes.len())..end.min(bytes.len())];
+    Ok(PyBytes::new_with(py, slice.len(), |out| {
+        for (dst, src) in out.iter_mut().zip(slice) {
+            *dst = src.get();
+        }
+        Ok(())
+    })?
+    .into_any())
+}
+
+impl Match {
+    fn index(&self, group: Group<'_, '_>) -> PyResult<usize> {
+        let Some(key) = group.0 else { return Ok(0) };
+        let py = key.py();
+        // SAFETY: the key is live with the GIL. NULL asks CPython to clip
+        // oversized integers, which are out of range for any capture.
+        if unsafe { ffi::PyIndex_Check(key.as_ptr()) } != 0 {
+            let i = unsafe { ffi::PyNumber_AsSsize_t(key.as_ptr(), std::ptr::null_mut()) };
+            if i == -1 {
+                if let Some(e) = PyErr::take(py) {
+                    return Err(e);
+                }
+            }
+            if (i as usize) <= self.record.groups.len() {
+                return Ok(i as usize);
+            }
+        } else if !self.re.get().program.group_names().is_empty() {
+            if let Some(index) = self.re.get().index(py)?.dict.bind(py).get_item(key)? {
+                let i: usize = index.extract()?;
+                if i <= self.record.groups.len() {
+                    return Ok(i);
+                }
+            }
+        }
+        Err(PyIndexError::new_err("no such group"))
+    }
+
+    fn span_at(&self, i: usize) -> (isize, isize) {
+        let span = if i == 0 {
+            Some(&self.record.span)
+        } else {
+            self.record.groups[i - 1].as_ref()
+        };
+        span.map_or((-1, -1), |s| (s.start as isize, s.end as isize))
+    }
+
+    fn value<'py>(
+        &self,
+        py: Python<'py>,
+        i: usize,
+        default: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let (a, b) = self.span_at(i);
+        if a < 0 {
+            return Ok(default.cloned().unwrap_or_else(|| py.None().into_bound(py)));
+        }
+        let s = self.string.bind(py);
+        if s.is_instance_of::<PyString>() {
+            // SAFETY: the bound object's type is checked. The substring API
+            // returns a new reference or an exception and accepts code point offsets.
+            return unsafe {
+                Bound::from_owned_ptr_or_err(py, ffi::PyUnicode_Substring(s.as_ptr(), a, b))
+            };
+        }
+        if let Ok(text) = s.cast::<PyBytes>() {
+            let bytes = text.as_bytes();
+            if a == 0 && b as usize == bytes.len() && s.is_exact_instance_of::<PyBytes>() {
+                return Ok(s.clone());
+            }
+            return Ok(PyBytes::new(py, &bytes[a as usize..b as usize]).into_any());
+        }
+        if s.is_exact_instance_of::<PyByteArray>() {
+            return copy_array(s, a as usize, b as usize);
+        }
+        self.re.bind(py).call_method1("_slice_buffer", (s, a, b))
+    }
 }
 
 #[pymethods]
@@ -79,18 +186,116 @@ impl Match {
     #[getter]
     fn regs<'py>(&self, py: Python<'py>) -> PyResult<Py<PyTuple>> {
         let spans = self.spans.get_or_try_init(py, || {
-            PyTuple::new(py, (0..self.record.groups.len() + 1).map(|i| self._span(i)))
-                .map(Bound::unbind)
+            PyTuple::new(
+                py,
+                (0..self.record.groups.len() + 1).map(|i| self.span_at(i)),
+            )
+            .map(Bound::unbind)
         })?;
         Ok(spans.clone_ref(py))
     }
-    fn _span(&self, i: usize) -> (isize, isize) {
-        let span = if i == 0 {
-            Some(&self.record.span)
-        } else {
-            self.record.groups.get(i - 1).and_then(Option::as_ref)
+
+    #[pyo3(signature=(group=Group(None), /), text_signature="($self, group=0, /)")]
+    fn span(&self, group: Group<'_, '_>) -> PyResult<(isize, isize)> {
+        Ok(self.span_at(self.index(group)?))
+    }
+    #[pyo3(signature=(group=Group(None), /), text_signature="($self, group=0, /)")]
+    fn start(&self, group: Group<'_, '_>) -> PyResult<isize> {
+        Ok(self.span_at(self.index(group)?).0)
+    }
+    #[pyo3(signature=(group=Group(None), /), text_signature="($self, group=0, /)")]
+    fn end(&self, group: Group<'_, '_>) -> PyResult<isize> {
+        Ok(self.span_at(self.index(group)?).1)
+    }
+    fn __getitem__<'py>(
+        &self,
+        py: Python<'py>,
+        key: Group<'_, 'py>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.value(py, self.index(key)?, None)
+    }
+    #[pyo3(signature=(*groups))]
+    fn group<'py>(
+        &self,
+        py: Python<'py>,
+        groups: &Bound<'py, PyTuple>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut keys = groups.iter_borrowed();
+        match groups.len() {
+            0 => self.value(py, 0, None),
+            1 => self.__getitem__(py, Group(keys.next())),
+            _ => Ok(PyTuple::new(
+                py,
+                keys.map(|key| Value(self.__getitem__(py, Group(Some(key))))),
+            )?
+            .into_any()),
+        }
+    }
+    #[pyo3(signature=(default=None))]
+    fn groups<'py>(
+        &self,
+        py: Python<'py>,
+        default: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(
+            py,
+            (0..self.record.groups.len()).map(|i| Value(self.value(py, i + 1, default))),
+        )
+    }
+    #[pyo3(signature=(default=None))]
+    fn groupdict<'py>(
+        &self,
+        py: Python<'py>,
+        default: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let dict = PyDict::new(py);
+        for (i, name) in &self.re.get().index(py)?.ordered {
+            dict.set_item(name.bind(py), self.value(py, *i, default)?)?;
+        }
+        Ok(dict)
+    }
+    #[getter]
+    fn lastgroup(&self, py: Python<'_>) -> PyResult<Option<Py<PyString>>> {
+        let Some(i) = self.record.lastindex else {
+            return Ok(None);
         };
-        span.map_or((-1, -1), |s| (s.start as isize, s.end as isize))
+        if self.re.get().program.group_names().is_empty() {
+            return Ok(None);
+        }
+        let entries = &self.re.get().index(py)?.ordered;
+        Ok(entries
+            .binary_search_by_key(&(i as usize), |v| v.0)
+            .ok()
+            .map(|k| entries[k].1.clone_ref(py)))
+    }
+}
+
+struct Names {
+    dict: Py<PyDict>,
+    proxy: Py<PyMappingProxy>,
+    ordered: Vec<(usize, Py<PyString>)>,
+}
+
+impl Compiled {
+    fn index(&self, py: Python<'_>) -> PyResult<&Names> {
+        self.names.get_or_try_init(py, || {
+            let mut ordered: Vec<_> = self
+                .program
+                .group_names()
+                .iter()
+                .map(|(name, i)| (*i as usize, PyString::new(py, name).unbind()))
+                .collect();
+            ordered.sort_unstable_by_key(|e| e.0);
+            let index = PyDict::new(py);
+            for (i, name) in &ordered {
+                index.set_item(name.bind(py), i)?;
+            }
+            Ok(Names {
+                proxy: PyMappingProxy::new(py, index.as_mapping()).unbind(),
+                dict: index.unbind(),
+                ordered,
+            })
+        })
     }
 }
 
@@ -99,7 +304,7 @@ struct Compiled {
     program: Program,
     #[pyo3(get)]
     pattern: Py<PyAny>,
-    names: pyo3::sync::PyOnceLock<Py<PyMappingProxy>>,
+    names: pyo3::sync::PyOnceLock<Names>,
 }
 
 #[pymethods]
@@ -121,17 +326,7 @@ impl Compiled {
     }
     #[getter]
     fn groupindex(&self, py: Python<'_>) -> PyResult<Py<PyMappingProxy>> {
-        let value = self.names.get_or_try_init(py, || -> PyResult<_> {
-            // Python exposes names in definition order. The core map sorts by name.
-            let mut names: Vec<_> = self.program.group_names().iter().collect();
-            names.sort_unstable_by_key(|(_, group)| **group);
-            let index = PyDict::new(py);
-            for (name, group) in names {
-                index.set_item(name, group)?;
-            }
-            Ok(PyMappingProxy::new(py, index.as_mapping()).unbind())
-        })?;
-        Ok(value.clone_ref(py))
+        Ok(self.index(py)?.proxy.clone_ref(py))
     }
     #[pyo3(signature=(string,pos=0,endpos=isize::MAX))]
     fn search<'py>(
@@ -140,8 +335,7 @@ impl Compiled {
         pos: isize,
         endpos: isize,
     ) -> PyResult<Option<Match>> {
-        slf.get()
-            .find(slf.as_any(), string, pos, endpos, MatchMode::Search)
+        slf.get().find(slf, string, pos, endpos, MatchMode::Search)
     }
     #[pyo3(signature=(string,pos=0,endpos=isize::MAX))]
     fn r#match<'py>(
@@ -150,8 +344,7 @@ impl Compiled {
         pos: isize,
         endpos: isize,
     ) -> PyResult<Option<Match>> {
-        slf.get()
-            .find(slf.as_any(), string, pos, endpos, MatchMode::Prefix)
+        slf.get().find(slf, string, pos, endpos, MatchMode::Prefix)
     }
     #[pyo3(signature=(string,pos=0,endpos=isize::MAX))]
     fn fullmatch<'py>(
@@ -160,15 +353,14 @@ impl Compiled {
         pos: isize,
         endpos: isize,
     ) -> PyResult<Option<Match>> {
-        slf.get()
-            .find(slf.as_any(), string, pos, endpos, MatchMode::Full)
+        slf.get().find(slf, string, pos, endpos, MatchMode::Full)
     }
 }
 
 impl Compiled {
     fn find<'py>(
         &self,
-        owner: &Bound<'py, PyAny>,
+        owner: &Bound<'py, Self>,
         string: &Bound<'py, PyAny>,
         pos: isize,
         endpos: isize,
@@ -186,7 +378,11 @@ impl Compiled {
         } else if self.program.is_bytes() && string.is_instance_of::<PyBytes>() {
             string
         } else {
-            copy = owner.call_method1("_buffer", (string,))?;
+            copy = if self.program.is_bytes() && string.is_exact_instance_of::<PyByteArray>() {
+                copy_array(string, 0, usize::MAX)?
+            } else {
+                owner.call_method1("_buffer", (string,))?
+            };
             &copy
         };
         let binary = self.program.is_bytes();

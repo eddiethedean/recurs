@@ -182,8 +182,9 @@ fn consumes(atom: &Atom, flags: u32, unit: u32, work: &mut Work<'_>) -> Result<b
     }
 }
 
-// This loop is only used when the caller cannot retry a shorter run.
-fn consume_run(
+// Charge the poll budget for both the atom and loop back-edge, and
+// also the two capture instructions when present.
+fn consume_run<const COST: usize>(
     atom: &Atom,
     flags: u32,
     subject: &dyn Subject,
@@ -191,6 +192,35 @@ fn consume_run(
     limit: usize,
     work: &mut Work<'_>,
 ) -> Result<usize, MatchError> {
+    if let Atom::Set(false, items) = atom {
+        if let [Item::Range(lo, hi)] = items.as_slice() {
+            if let Some((data, 1)) = packed(subject) {
+                let lo = *lo;
+                let hi = *hi;
+                while limit - at >= 16 {
+                    work.tick()?;
+                    let mut ok = true;
+                    for &byte in &data[at..at + 16] {
+                        ok &= (lo..=hi).contains(&(byte as u32));
+                    }
+                    if !ok {
+                        break;
+                    }
+                    at += 16;
+                    work.remaining = work.remaining.saturating_sub(16 * (COST + 1) - 1);
+                }
+                while at < limit {
+                    work.tick()?;
+                    if !(lo..=hi).contains(&(data[at] as u32)) {
+                        break;
+                    }
+                    work.remaining = work.remaining.saturating_sub(COST);
+                    at += 1;
+                }
+                return Ok(at);
+            }
+        }
+    }
     if let Atom::Literal(u) = atom {
         if let Some((data, 1)) = packed(subject) {
             if let Ok(byte) = u8::try_from(*u) {
@@ -201,7 +231,7 @@ fn consume_run(
                         break;
                     }
                     at += 32;
-                    work.remaining = work.remaining.saturating_sub(31);
+                    work.remaining = work.remaining.saturating_sub(COST * 32 - 1);
                 }
             }
         }
@@ -211,6 +241,7 @@ fn consume_run(
         if !consumes(atom, flags, subject.unit(at), work)? {
             break;
         }
+        work.remaining = work.remaining.saturating_sub(COST - 1);
         at += 1;
     }
     Ok(at)
@@ -245,6 +276,8 @@ struct Choice {
     at: usize,
     checkpoint: usize,
     mark_limit: u32,
+    // Lower bound for retries of a single-unit greedy run.
+    floor: usize,
 }
 
 // A frame bounds the choices of one assertion, atomic group or possessive
@@ -332,6 +365,39 @@ impl State {
         })
     }
 
+    fn reset(&mut self, groups: usize) -> Result<(), MatchError> {
+        self.choices.clear();
+        self.frames.clear();
+        self.log.clear();
+        self.repeats.clear();
+        self.touched.clear();
+        self.highest = 0;
+        self.lastindex = None;
+        fn zero<T: Default + Clone>(v: &mut Vec<T>, n: usize) -> Result<(), MatchError> {
+            v.clear();
+            v.try_reserve_exact(n).map_err(|_| MatchError::Memory)?;
+            v.resize(n, T::default());
+            Ok(())
+        }
+        zero(&mut self.opens, groups)?;
+        zero(&mut self.dirty, groups)?;
+        zero(&mut self.spans, groups)
+    }
+
+    fn heap_size(&self) -> usize {
+        fn bytes<T>(v: &Vec<T>) -> usize {
+            v.capacity() * std::mem::size_of::<T>()
+        }
+        bytes(&self.choices)
+            + bytes(&self.frames)
+            + bytes(&self.log)
+            + bytes(&self.repeats)
+            + bytes(&self.opens)
+            + bytes(&self.dirty)
+            + bytes(&self.touched)
+            + bytes(&self.spans)
+    }
+
     fn save(&mut self, pc: usize, at: usize, keep_close: bool) -> Result<(), MatchError> {
         #[cfg(test)]
         if self.growth_limit == Some(self.choices.len() + self.frames.len()) {
@@ -344,6 +410,7 @@ impl State {
             pc,
             at,
             checkpoint: self.log.len(),
+            floor: at,
             mark_limit: if keep_close { self.highest } else { 0 },
         });
         Ok(())
@@ -513,7 +580,7 @@ impl State {
                 return Ok(Some((pc, frame.at)));
             }
         }
-        let Some(choice) = self.choices.pop() else {
+        let Some(choice) = self.choices.last_mut() else {
             // No earlier checkpoint remains. Start the next candidate clean.
             for i in self.touched.drain(..) {
                 self.dirty[i].touched = false;
@@ -526,8 +593,15 @@ impl State {
             return Ok(None);
         };
         work.tick()?;
-        self.restore(choice.checkpoint, choice.mark_limit, work)?;
-        Ok(Some((choice.pc, choice.at)))
+        let (pc, at, checkpoint, mark_limit) =
+            (choice.pc, choice.at, choice.checkpoint, choice.mark_limit);
+        if at > choice.floor {
+            choice.at -= 1;
+        } else {
+            self.choices.pop();
+        }
+        self.restore(checkpoint, mark_limit, work)?;
+        Ok(Some((pc, at)))
     }
 
     fn restore(
@@ -580,6 +654,30 @@ impl State {
         Ok(())
     }
 
+    fn open(&mut self, g: u32, at: usize) -> Result<(), MatchError> {
+        let i = g as usize - 1;
+        if !self.dirty[i].touched {
+            self.touched
+                .try_reserve(1)
+                .map_err(|_| MatchError::Memory)?;
+            self.touched.push(i);
+            self.dirty[i].touched = true;
+        }
+        self.record(Undo::Open(i, self.opens[i], self.highest))?;
+        self.highest = self.highest.max(g);
+        self.opens[i] = Opening {
+            start: at,
+            retried_close: false,
+        };
+        Ok(())
+    }
+    fn close(&mut self, g: u32, at: usize) -> Result<(), MatchError> {
+        let i = g as usize - 1;
+        self.record(Undo::Close(i, self.spans[i].clone(), self.lastindex))?;
+        self.spans[i] = Some(self.opens[i].start..at);
+        self.lastindex = Some(g);
+        Ok(())
+    }
     fn participates(&self, group: u32) -> bool {
         let i = group as usize - 1;
         let opening = self.opens[i];
@@ -624,7 +722,7 @@ trait Matcher {
 }
 
 impl Program {
-    /// Execute one operation without retaining the subject or any scratch state.
+    /// Execute one operation without retaining the subject. Small capture searches may reuse thread-local storage.
     pub fn find(
         &self,
         request: Request<'_>,
@@ -644,7 +742,70 @@ impl Program {
         {
             return Err(MatchError::InvalidWindow);
         }
+        if request.mode == MatchMode::Search
+            && request.window.endpos.saturating_sub(request.next) <= 64
+        {
+            if let Some(plan) = &self.short {
+                if let Some((data, 1)) = packed(request.subject) {
+                    return self.short_search(plan, data, request, interrupts);
+                }
+            }
+        }
+        if self.linear
+            && request.mode != MatchMode::Search
+            && request.window.pos <= request.window.endpos
+        {
+            return Vm(self).linear(request, interrupts);
+        }
         Vm(self).find(request, interrupts)
+    }
+    fn short_search(
+        &self,
+        plan: &crate::compiler::ShortSearch,
+        data: &[u8],
+        r: Request<'_>,
+        interrupts: &mut dyn InterruptCheck,
+    ) -> Result<Option<MatchRecord>, MatchError> {
+        let n = plan.len as usize;
+        let end = r.window.endpos;
+        let mut start = r.next;
+        let mut work = Work {
+            interrupts,
+            remaining: 0,
+        };
+        let Some(last) = end.checked_sub(plan.minimum as usize) else {
+            return Ok(None);
+        };
+        while start <= last {
+            work.tick()?;
+            let Some(delta) = memchr::memchr(plan.literal[0], &data[start..=last]) else {
+                break;
+            };
+            start += delta;
+            let mut at = start + n;
+            if data[start..at] == plan.literal[..n] {
+                if let Op::Repeat { min, max, .. } = self.code[n].op {
+                    let body = &self.code[n + 1];
+                    let Op::Atom(ref atom) = body.op else {
+                        unreachable!()
+                    };
+                    let limit = max.map_or(end, |m| end.min(at.saturating_add(m as usize)));
+                    let stop = consume_run::<1>(atom, body.flags, r.subject, at, limit, &mut work)?;
+                    if stop - at < min as usize {
+                        start += 1;
+                        continue;
+                    }
+                    at = stop;
+                }
+                return Ok(Some(MatchRecord {
+                    span: start..at,
+                    groups: vec![],
+                    lastindex: None,
+                }));
+            }
+            start += 1;
+        }
+        Ok(None)
     }
 }
 
@@ -689,16 +850,149 @@ impl Matcher for Vm<'_> {
         r: Request<'_>,
         interrupts: &mut dyn InterruptCheck,
     ) -> Result<Option<MatchRecord>, MatchError> {
-        self.run(r, interrupts, State::new(self.0)?)
+        let groups = self.0.groups() as usize;
+        if (1..=256).contains(&groups) {
+            return self.with_scratch(r, interrupts, groups);
+        }
+        self.run(r, interrupts, &mut State::new(self.0)?)
     }
 }
 
 impl Vm<'_> {
+    // The proof in compiler::linear makes every capture write final.
+    // Only the result buffer needs storage, even for nested captures.
+    #[inline(never)]
+    fn linear(
+        &self,
+        r: Request<'_>,
+        interrupts: &mut dyn InterruptCheck,
+    ) -> Result<Option<MatchRecord>, MatchError> {
+        let code = &self.0.code;
+        let mut work = Work {
+            interrupts,
+            remaining: 0,
+        };
+        let mut at = r.window.pos;
+        let mut groups: Vec<Option<Range<usize>>> = slots(self.0.groups() as usize)?;
+        let mut lastindex = None;
+        let mut pc = 0;
+        loop {
+            work.tick()?;
+            let ins = &code[pc];
+            match ins.op {
+                Op::Open(g) => groups[g as usize - 1] = Some(at..at),
+                Op::Close(g) => {
+                    groups[g as usize - 1].as_mut().unwrap().end = at;
+                    lastindex = Some(g);
+                }
+                Op::Atom(ref atom) => {
+                    if at == r.window.endpos
+                        || !consumes(atom, ins.flags, r.subject.unit(at), &mut work)?
+                    {
+                        return Ok(None);
+                    }
+                    at += 1;
+                }
+                Op::Repeat {
+                    end,
+                    min,
+                    max,
+                    single_unit: true,
+                    ..
+                } => {
+                    let body = &code[pc + 1];
+                    let Op::Atom(ref atom) = body.op else {
+                        unreachable!()
+                    };
+                    let limit = max.map_or(r.window.endpos, |n| {
+                        r.window.endpos.min(at.saturating_add(n as usize))
+                    });
+                    let begin = at;
+                    at = consume_run::<2>(atom, body.flags, r.subject, at, limit, &mut work)?;
+                    if at - begin < min as usize {
+                        return Ok(None);
+                    }
+                    pc = end;
+                    continue;
+                }
+                Op::Repeat { end, .. } => {
+                    let Op::Open(g) = code[pc + 1].op else {
+                        unreachable!()
+                    };
+                    let body = &code[pc + 2];
+                    let Op::Atom(ref atom) = body.op else {
+                        unreachable!()
+                    };
+                    if at < r.window.endpos
+                        && consumes(atom, body.flags, r.subject.unit(at), &mut work)?
+                    {
+                        groups[g as usize - 1] = Some(at..at + 1);
+                        lastindex = Some(g);
+                        at += 1
+                    }
+                    pc = end;
+                    continue;
+                }
+                Op::Accept => {
+                    if (r.mode == MatchMode::Full && at != r.window.endpos)
+                        || (at == r.window.pos && r.forbidden_empty == Some(at))
+                    {
+                        return Ok(None);
+                    }
+                    return Ok(Some(MatchRecord {
+                        span: r.window.pos..at,
+                        groups,
+                        lastindex,
+                    }));
+                }
+                _ => unreachable!(),
+            }
+            pc += 1;
+        }
+    }
+
+    // Only raw VM buffers live here. A nested call from a signal handler
+    // runs with independent state if this thread is already executing a search.
+    #[inline(never)]
+    fn with_scratch(
+        &self,
+        r: Request<'_>,
+        interrupts: &mut dyn InterruptCheck,
+        groups: usize,
+    ) -> Result<Option<MatchRecord>, MatchError> {
+        thread_local! {
+            static SCRATCH: std::cell::RefCell<Option<State>> = const { std::cell::RefCell::new(None) };
+        }
+        let result = SCRATCH.try_with(|pool| {
+            let Ok(mut guard) = pool.try_borrow_mut() else {
+                return None;
+            };
+            Some((|| {
+                let state = match guard.as_mut() {
+                    Some(state) => {
+                        state.reset(groups)?;
+                        state
+                    }
+                    None => guard.insert(State::new(self.0)?),
+                };
+                let found = self.run(r, interrupts, state);
+                if state.heap_size() > 64 * 1024 {
+                    *guard = None
+                }
+                found
+            })())
+        });
+        match result {
+            Ok(Some(result)) => result,
+            _ => self.run(r, interrupts, &mut State::new(self.0)?),
+        }
+    }
+
     fn run(
         &self,
         r: Request<'_>,
         interrupts: &mut dyn InterruptCheck,
-        mut state: State,
+        state: &mut State,
     ) -> Result<Option<MatchRecord>, MatchError> {
         let mut work = Work {
             interrupts,
@@ -813,28 +1107,11 @@ impl Vm<'_> {
                         true
                     }
                     Op::Open(g) => {
-                        let i = g as usize - 1;
-                        if !state.dirty[i].touched {
-                            state
-                                .touched
-                                .try_reserve(1)
-                                .map_err(|_| MatchError::Memory)?;
-                            state.touched.push(i);
-                            state.dirty[i].touched = true;
-                        }
-                        state.record(Undo::Open(i, state.opens[i], state.highest))?;
-                        state.highest = state.highest.max(g);
-                        state.opens[i] = Opening {
-                            start: at,
-                            retried_close: false,
-                        };
+                        state.open(g, at)?;
                         true
                     }
                     Op::Close(g) => {
-                        let i = g as usize - 1;
-                        state.record(Undo::Close(i, state.spans[i].clone(), state.lastindex))?;
-                        state.spans[i] = Some(state.opens[i].start..at);
-                        state.lastindex = Some(g);
+                        state.close(g, at)?;
                         true
                     }
                     Op::Test(g, no) => {
@@ -875,8 +1152,8 @@ impl Vm<'_> {
                     Op::Repeat {
                         single_unit: true, ..
                     } if at > r.window.endpos => false,
-                    // No fallback can improve a terminal greedy run or
-                    // change the committed length of a possessive run.
+                    // A single atom cannot modify captures or counters.
+                    // All shorter greedy exits therefore share a checkpoint.
                     Op::Repeat {
                         single_unit: true,
                         mode,
@@ -886,8 +1163,7 @@ impl Vm<'_> {
                         ..
                     } if end == pc + 3
                         && matches!(code[pc + 1].op, Op::Atom(_))
-                        && (mode == Mode::Possessive
-                            || (mode == Mode::Greedy && matches!(code[end].op, Op::Accept))) =>
+                        && mode != Mode::Lazy =>
                     {
                         let body = &code[pc + 1];
                         let Op::Atom(ref atom) = body.op else {
@@ -897,8 +1173,47 @@ impl Vm<'_> {
                         let limit = max.map_or(r.window.endpos, |n| {
                             r.window.endpos.min(at.saturating_add(n as usize))
                         });
-                        at = consume_run(atom, body.flags, r.subject, begin, limit, &mut work)?;
+                        // Preserve the original per-unit budget on paths that
+                        // already used the terminal or possessive loop.
+                        at = if mode == Mode::Possessive || matches!(code[end].op, Op::Accept) {
+                            consume_run::<1>(atom, body.flags, r.subject, begin, limit, &mut work)?
+                        } else {
+                            consume_run::<2>(atom, body.flags, r.subject, begin, limit, &mut work)?
+                        };
                         next = end;
+                        if mode == Mode::Greedy && at - begin > min as usize && !ins.final_run {
+                            state.save(end, at - 1, ins.keep_close)?;
+                            state.choices.last_mut().unwrap().floor = begin + min as usize;
+                        }
+                        at - begin >= min as usize
+                    }
+                    // A possessive repeat around a single captured consuming atom
+                    // cannot expose intermediate captures or retry shorter lengths.
+                    Op::Repeat {
+                        mode: Mode::Possessive,
+                        min,
+                        max,
+                        end,
+                        ..
+                    } if at <= r.window.endpos && crate::compiler::captured_atom(code, pc, end) => {
+                        let Op::Open(g) = code[pc + 1].op else {
+                            unreachable!()
+                        };
+                        let body = &code[pc + 2];
+                        let Op::Atom(ref atom) = body.op else {
+                            unreachable!()
+                        };
+                        let begin = at;
+                        let limit = max.map_or(r.window.endpos, |n| {
+                            r.window.endpos.min(at.saturating_add(n as usize))
+                        });
+                        at =
+                            consume_run::<4>(atom, body.flags, r.subject, begin, limit, &mut work)?;
+                        next = end;
+                        if at > begin && at - begin >= min as usize {
+                            state.open(g, at - 1)?;
+                            state.close(g, at)?;
+                        }
                         at - begin >= min as usize
                     }
                     Op::Repeat { .. } => {
@@ -915,7 +1230,7 @@ impl Vm<'_> {
                         {
                             return Ok(Some(MatchRecord {
                                 span: start..at,
-                                groups: state.spans,
+                                groups: std::mem::take(&mut state.spans),
                                 lastindex: state.lastindex,
                             }));
                         }
@@ -945,6 +1260,94 @@ mod tests {
         fn interrupted(&mut self) -> bool {
             false
         }
+    }
+
+    #[test]
+    fn specialized_paths_agree_with_general_execution() {
+        for (pattern, short, linear) in [
+            ("aba[0-9]+", true, false),
+            ("aba[0-9]{2,4}+", true, false),
+            ("aba", true, false),
+            ("ab(a)", false, true),
+            ("([a-z]+)-([0-9]+)(x)?", false, true),
+            ("((a*))", false, true),
+            ("((a*)())", false, false),
+            ("([a-z]+)(a)", false, false),
+            ("(a+)a", false, false),
+            ("(a|ab)", false, false),
+            (r"(a)\1", false, false),
+            ("(?=(a))", false, false),
+            ("(a)*", false, false),
+            ("aba.*?", false, false),
+        ] {
+            let p = compile(
+                Profile::for_python(3, 15).unwrap(),
+                Source::Bytes(pattern.as_bytes()),
+                0,
+            )
+            .result
+            .unwrap();
+            assert_eq!((p.short.is_some(), p.linear), (short, linear), "{pattern}");
+            for text in [
+                "",
+                "aa",
+                "aba",
+                "ababa43",
+                "aba3aba42",
+                "a-1",
+                "ab-32x",
+                "ab-32xx",
+            ] {
+                let subject = Source::Bytes(text.as_bytes());
+                for mode in [MatchMode::Search, MatchMode::Prefix, MatchMode::Full] {
+                    for (pos, endpos) in [
+                        (0, text.len()),
+                        (1, text.len()),
+                        (0, text.len().saturating_sub(1)),
+                        (text.len(), 0),
+                    ] {
+                        let window = SearchWindow::new(text.len(), pos as isize, endpos as isize);
+                        for forbidden_empty in [None, Some(window.pos)] {
+                            let r = Request {
+                                subject: &subject,
+                                window,
+                                next: window.pos,
+                                mode,
+                                forbidden_empty,
+                            };
+                            assert_eq!(
+                                p.find(r, &mut Never),
+                                Vm(&p).find(r, &mut Never),
+                                "{pattern} on {text:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_search_respects_next_and_minimum_width() {
+        let subject = Source::Bytes(b"aba1aba2");
+        let r = Request {
+            subject: &subject,
+            window: SearchWindow::new(8, 0, 8),
+            next: 1,
+            mode: MatchMode::Search,
+            forbidden_empty: None,
+        };
+        let p = compile(
+            Profile::for_python(3, 15).unwrap(),
+            Source::Bytes(b"aba[0-9]+"),
+            0,
+        )
+        .result
+        .unwrap();
+        assert_eq!(p.find(r, &mut Never).unwrap().unwrap().span, 4..8);
+        let mut bounded = r;
+        bounded.window.endpos = 7;
+        assert_eq!(p.find(bounded, &mut Never), Ok(None));
     }
 
     #[test]
@@ -1031,7 +1434,7 @@ mod tests {
             let mut state = State::new(&program).unwrap();
             state.log_limit = Some(32);
             let found = Vm(&program)
-                .run(request, &mut Never, state)
+                .run(request, &mut Never, &mut state)
                 .unwrap()
                 .unwrap();
             assert_eq!(found.groups, groups, "{pattern}");
@@ -1064,7 +1467,7 @@ mod tests {
         let mut state = State::new(&program).unwrap();
         state.growth_limit = Some(2);
         assert_eq!(
-            Vm(&program).run(r, &mut Never, state),
+            Vm(&program).run(r, &mut Never, &mut state),
             Err(MatchError::Memory)
         );
         assert_eq!(
@@ -1083,7 +1486,7 @@ mod tests {
         let mut state = State::new(&nested).unwrap();
         state.growth_limit = Some(2);
         assert_eq!(
-            Vm(&nested).run(r, &mut Never, state),
+            Vm(&nested).run(r, &mut Never, &mut state),
             Err(MatchError::Memory)
         );
         assert_eq!(nested.find(r, &mut Never).unwrap().unwrap().span, 0..2);

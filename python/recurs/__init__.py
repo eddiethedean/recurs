@@ -1,6 +1,5 @@
 """Rust regex compiler and backtracking matcher preview."""
 
-import operator
 import sys
 import warnings
 from collections import OrderedDict
@@ -26,6 +25,8 @@ class _PatternMethods:
         bits = self.flags & 0xFFFFFFFF
         if isinstance(self.pattern, str):
             bits &= ~int(RegexFlag.UNICODE)
+        if not bits:
+            return f"re.compile({repr(self.pattern)[:200]})"
         parts = []
         for name in (
             "TEMPLATE",
@@ -61,6 +62,13 @@ class _PatternMethods:
     def __deepcopy__(self, memo):
         return self
 
+    def _slice_buffer(self, string, start, end):
+        with memoryview(string) as view:
+            if not view.nbytes:
+                return b""
+            with view.cast("B") as raw:
+                return raw[start:end].tobytes()
+
     def _buffer(self, string):
         try:
             buffer = memoryview(string)
@@ -91,6 +99,7 @@ for _key in (
     "subn",
     "scanner",
     "_buffer",
+    "_slice_buffer",
 ):
     setattr(Pattern, _key, vars(_PatternMethods)[_key])
 if sys.version_info >= (3, 15):
@@ -109,84 +118,9 @@ class _MatchMethods:
     def __deepcopy__(self, memo):
         return self
 
-    @property
-    def lastgroup(self):
-        if self.lastindex is not None:
-            for name, index in self.re.groupindex.items():
-                if index == self.lastindex:
-                    return name
-        return None
-
-    def start(self, group=0, /):
-        return self.span(group)[0]
-
-    def end(self, group=0, /):
-        return self.span(group)[1]
-
-    def span(self, group=0, /):
-        if type(group) is int and group == 0:
-            return self._span(0)
-        if hasattr(type(group), "__index__"):
-            index = operator.index(group)
-        elif self.re.groupindex:
-            index = self.re.groupindex.get(group, -1)
-        else:
-            index = -1
-        if not 0 <= index <= self.re.groups:
-            raise IndexError("no such group")
-        return self._span(index)
-
-    def __getitem__(self, group):
-        return self._value(self.span(group), None)
-
-    def _value(self, span, default):
-        if span[0] == -1:
-            return default
-        text = self.string
-        if type(text) is str or type(text) is bytes:
-            return text[span[0] : span[1]]
-        bounds = slice(*span)
-        if isinstance(self.string, str):
-            return str.__getitem__(self.string, bounds)
-        if isinstance(self.string, bytes):
-            return bytes.__getitem__(self.string, bounds)
-        with memoryview(self.string) as view:
-            if not view.nbytes:
-                return b""
-            with view.cast("B") as raw:
-                return raw[bounds].tobytes()
-
-    def group(self, *groups):
-        if len(groups) <= 1:
-            return self[groups[0] if groups else 0]
-        return tuple(self[g] for g in groups)
-
-    def groups(self, default=None):
-        return tuple(self._value(span, default) for span in self.regs[1:])
-
-    def groupdict(self, default=None):
-        return {
-            name: self._value(self.regs[index], default)
-            for name, index in self.re.groupindex.items()
-        }
-
 
 Match = _native.Match
-for _key in (
-    "__repr__",
-    "__copy__",
-    "__deepcopy__",
-    "__getitem__",
-    "expand",
-    "lastgroup",
-    "start",
-    "end",
-    "span",
-    "_value",
-    "group",
-    "groups",
-    "groupdict",
-):
+for _key in ("__repr__", "__copy__", "__deepcopy__", "expand"):
     setattr(Match, _key, vars(_MatchMethods)[_key])
 
 

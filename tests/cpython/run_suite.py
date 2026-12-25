@@ -67,7 +67,12 @@ if __name__ == "__main__":
                     timeout=30,
                     check=True,
                 )
-        for fixture in ("interrupt_check.py", "optimization_checks.py"):
+        for fixture in (
+            "interrupt_check.py",
+            "optimization_checks.py",
+            "result_checks.py",
+            "linear_checks.py",
+        ):
             subprocess.run(
                 [sys.executable, "-I", HERE / fixture],
                 cwd=cwd,

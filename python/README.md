@@ -81,6 +81,8 @@ Matching raises `UnsupportedFeature` for case folding, word boundaries and local
 
 On little-endian x86-64 and ARM64, matching reads CPython’s immutable string data directly. Other architectures use a copy for text. Immutable `bytes` are borrowed directly. Other contiguous buffers are copied.
 
+Match objects keep their own capture spans. Reading a group slices the current subject, so edits to a bytearray can change the extracted bytes while the original span stays fixed. The full `regs` tuple is built on first access.
+
 Module calls cache up to 512 recently used compiled patterns for plain `str` and `bytes` with default flags. Patterns that emit warnings bypass the cache. Use `recurs.purge()` to clear it.
 
 The parser limits nesting to 96 groups. Group identifiers beyond Latin-1 and exact `DEBUG` output are also pending. The compiler never delegates to the standard library’s regex engine.

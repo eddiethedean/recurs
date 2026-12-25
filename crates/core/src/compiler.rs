@@ -16,6 +16,8 @@ pub struct Program {
     facts: Facts,
     pub(crate) code: Vec<Instruction>,
     pub(crate) executable: bool,
+    pub(crate) linear: bool,
+    pub(crate) short: Option<ShortSearch>,
     counters: usize,
 }
 impl Program {
@@ -53,6 +55,7 @@ impl Program {
 pub(crate) struct Instruction {
     pub(crate) op: Op,
     pub(crate) keep_close: bool,
+    pub(crate) final_run: bool,
     span: Range<usize>,
     pub(crate) flags: u32,
 }
@@ -149,6 +152,7 @@ impl Program {
         self.code.push(Instruction {
             op,
             keep_close: false,
+            final_run: false,
             span: n.span.clone(),
             flags: n.flags,
         });
@@ -262,6 +266,143 @@ impl Program {
         }
     }
 }
+// Short packed searches can finish without any VM state when the entire
+// pattern is a nonempty literal and an optional terminal single-atom run.
+#[derive(Debug)]
+pub(crate) struct ShortSearch {
+    pub literal: [u8; 16],
+    pub len: u8,
+    pub minimum: u8,
+}
+
+impl ShortSearch {
+    fn plan(code: &[Instruction]) -> Option<Self> {
+        let mut literal = [0; 16];
+        let mut n = 0;
+        while let Op::Atom(Atom::Literal(u)) = code[n].op {
+            *literal.get_mut(n)? = u.try_into().ok()?;
+            n += 1;
+        }
+        if n == 0 {
+            return None;
+        }
+        let extra = match code[n].op {
+            Op::Accept => 0,
+            Op::Repeat {
+                single_unit: true,
+                mode: Mode::Greedy | Mode::Possessive,
+                min,
+                end,
+                ..
+            } if end == n + 3
+                && matches!(code[n + 1].op, Op::Atom(_))
+                && matches!(code[end].op, Op::Accept) =>
+            {
+                min
+            }
+            _ => return None,
+        };
+        Some(Self {
+            minimum: (n as u8).checked_add(extra.try_into().ok()?)?,
+            literal,
+            len: n as u8,
+        })
+    }
+}
+
+// A shorter greedy exit cannot help if it leaves an already-consumed
+// character before a disjoint required literal. Inspect only straight-line
+// closes. Do not skip tests, references, jumps or assertions.
+fn final_run(code: &[Instruction], pc: usize) -> bool {
+    let Op::Repeat {
+        single_unit: true,
+        mode: Mode::Greedy,
+        end,
+        ..
+    } = code[pc].op
+    else {
+        return false;
+    };
+    if end != pc + 3 {
+        return false;
+    }
+    let mut tail = end;
+    while matches!(code[tail].op, Op::Close(_)) {
+        tail += 1;
+    }
+    let want = match code[tail].op {
+        Op::Accept => return true,
+        Op::Atom(Atom::Literal(v)) => v,
+        _ => return false,
+    };
+    match &code[pc + 1].op {
+        Op::Atom(Atom::Literal(u)) => *u != want,
+        Op::Atom(Atom::Set(false, items)) => {
+            matches!(items.as_slice(), [crate::parser::Item::Range(lo, hi)] if want < *lo || want > *hi)
+        }
+        _ => false,
+    }
+}
+
+// An enclosing capture is safe to update just once when its entire
+// repeat body is Open, one consuming atom, Close, then the loop back-edge.
+pub(crate) fn captured_atom(code: &[Instruction], pc: usize, end: usize) -> bool {
+    end == pc + 5
+        && matches!(code[pc + 1].op, Op::Open(g) if matches!(code[pc + 3].op, Op::Close(h) if g == h))
+        && matches!(
+            code[pc + 2].op,
+            Op::Atom(Atom::Literal(_) | Atom::Dot | Atom::Category(_) | Atom::Set(..))
+        )
+}
+
+fn optional_tail(code: &[Instruction], pc: usize) -> bool {
+    match code[pc].op {
+        Op::Repeat {
+            mode: Mode::Greedy,
+            min: 0,
+            max: Some(1),
+            end,
+            ..
+        } => end + 1 == code.len() && captured_atom(code, pc, end),
+        _ => false,
+    }
+}
+
+// Prove the first path is sufficient at a given start. Only admit programs
+// with no references, lookaround or branches. No re-execution on failure.
+fn linear(code: &[Instruction]) -> bool {
+    let mut pc = 0;
+    loop {
+        match code[pc].op {
+            Op::Open(_)
+            | Op::Close(_)
+            | Op::Atom(Atom::Literal(_) | Atom::Dot | Atom::Category(_) | Atom::Set(..)) => pc += 1,
+            Op::Repeat {
+                end,
+                mode: Mode::Greedy,
+                single_unit: true,
+                ..
+            } if end == pc + 3 && matches!(code[pc + 1].op, Op::Atom(_)) => {
+                if !code[pc].final_run {
+                    // If the greedy run leaves input that an optional final
+                    // atom can't consume, a shorter run only leaves more.
+                    let mut after = end;
+                    while matches!(code[after].op, Op::Close(_)) {
+                        after += 1
+                    }
+                    if !optional_tail(code, after) {
+                        return false;
+                    }
+                }
+                pc = end;
+            }
+            Op::Repeat { .. } => return optional_tail(code, pc),
+            Op::Accept => return true,
+            _ => return false,
+        }
+    }
+}
+
 pub(crate) fn emit(tree: Tree, facts: Facts) -> Program {
     let mut p = Program {
         profile: tree.profile,
@@ -272,11 +413,22 @@ pub(crate) fn emit(tree: Tree, facts: Facts) -> Program {
         facts,
         code: vec![],
         executable: false,
+        linear: false,
+        short: None,
         counters: 0,
     };
     p.lower(&tree.root, false);
     p.push(&tree.root, Op::Accept);
     p.executable = p.code.iter().all(Instruction::supported);
+    if p.executable {
+        for pc in 0..p.code.len() {
+            p.code[pc].final_run = final_run(&p.code, pc);
+        }
+    }
+    if p.executable && p.groups == 0 {
+        p.short = ShortSearch::plan(&p.code);
+    }
+    p.linear = p.executable && (1..=32).contains(&p.groups) && linear(&p.code);
     debug_assert!(p.valid());
     p
 }
