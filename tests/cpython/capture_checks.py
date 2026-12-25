@@ -48,6 +48,10 @@ class CaptureChecks(unittest.TestCase):
         self.assertIsNone(re.match(rb"\s", b"\x1c"))
 
     def test_unicode_categories(self):
+        # Only the unit inspected by a category needs classification.
+        self.assertEqual(re.fullmatch(r"é\d", "é3").span(), (0, 2))
+        self.assertEqual(re.compile(r"\d").search("é3", 1).span(), (1, 2))
+        self.assertEqual(re.fullmatch(r"[\wé]", "é").span(), (0, 1))
         # ASCII mode is explicit. Default categories need Unicode data here.
         for category, unit in [(r"\w", "é"), (r"\d", "٣"), (r"\s", "\u00a0")]:
             with self.subTest(category=category):
@@ -152,6 +156,8 @@ class CaptureChecks(unittest.TestCase):
     def test_execution_boundary(self):
         # All patterns compile. The preview must check even the unused branch.
         for source in (
+            rb"a|(?L:\w)",
+            rb"a|(?L:[\w])",
             r"a|(?=b)",
             r"a|(b)\1",
             r"a|(b)(?(1)c)",
@@ -161,7 +167,7 @@ class CaptureChecks(unittest.TestCase):
             r"a|\b",
         ):
             p = re.compile(source)
-            for subject in ("", "a"):
+            for subject in (b"", b"a") if isinstance(source, bytes) else ("", "a"):
                 with self.subTest(source=source, subject=subject):
                     if re.__name__ == "recurs":
                         with self.assertRaises(re.UnsupportedFeature):

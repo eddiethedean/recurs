@@ -61,7 +61,7 @@ class LiteralChecks(unittest.TestCase):
             self.assertIs(re.search(p, source).re, p)
             with self.assertRaises(ValueError):
                 re.compile(p, re.M)
-        # Compilation still exposes metadata for programs outside the literal VM.
+        # Compilation still exposes metadata for programs with captures.
         p = re.compile(r"(?P<word>ab)+")
         self.assertEqual((p.groups, p.groupindex), (1, {"word": 1}))
         # Names keep their definition order, including nested groups.
@@ -185,7 +185,7 @@ class LiteralChecks(unittest.TestCase):
         self.assertEqual(re.search(r"(?x:a \# b)", "xa#b").span(), (1, 4))
         self.assertEqual(re.search("a", "aaa").span(), (0, 1))
         if re.__name__ == "recurs":
-            for source in ("x[ab]", "x.", "x(a)", "xa*", "x|a", "x(?i:a)", r"x\b"):
+            for source in ("x(?=a)", "x(?i:a)", r"x\b"):
                 p = re.compile(source)
                 for subject in ("", "y", "xa"):
                     with (

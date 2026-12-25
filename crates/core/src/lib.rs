@@ -1,4 +1,4 @@
-//! Compile Python regular expressions and execute literal patterns without an interpreter.
+//! Compile Python regular expressions and match text and bytes without an interpreter.
 #![forbid(unsafe_code)]
 mod analysis;
 mod compiler;

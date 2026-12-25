@@ -1,38 +1,41 @@
-# recurs 0.3.0
+# recurs 0.4.0
 
-recurs compiles Python regular expressions in Rust and runs literal searches on text and bytes. It follows the syntax rules of CPython 3.11 through 3.15.
+recurs compiles Python regular expressions in Rust and matches text and bytes with a backtracking VM. It follows the syntax rules of CPython 3.11 through 3.15.
 
 ```python
 import recurs
 
-p = recurs.compile("BUG")
-m = p.search("🔧 BUG")
-assert m.span() == (2, 5)
-assert m.group() == "BUG"
-assert p.fullmatch("🔧 BUG", pos=2)
+p = recurs.compile(r"BUG-(?P<id>[0-9]+)")
+m = p.search("🔧 BUG-42")
+assert m.span() == (2, 8)
+assert m.group() == "BUG-42"
+assert m["id"] == "42"
+assert p.fullmatch("🔧 BUG-42", pos=2)
 assert recurs.match(rb"\A\xff", b"\xff!") is not None
 ```
 
-**Literal matcher preview.** Use exact literals, escapes, noncapturing sequences and start or end anchors. More complex patterns can compile for inspection. Execution raises `UnsupportedFeature` for classes, dot, case folding, captures, alternation, repetition and advanced syntax. Iteration, splitting and replacement are still in development.
+**Matcher preview.** Version 0.4 adds dot, character classes, ordered alternatives, greedy and lazy repeats, and numbered and named captures. Default text categories such as `\d` raise `UnsupportedFeature` when they need to classify a non-ASCII character. Explicit ranges work on all code points. Use `re.ASCII` semantics through `recurs.ASCII` when appropriate.
+
+Case folding, word boundaries, locale-dependent matching, lookaround, backreferences, conditionals, atomic groups and possessive repeats remain unsupported. Iteration, splitting and replacement are still in development. Ambiguous nested repeats can take exponential time.
 
 Each Python call encodes the entire `str` subject, even when `pos` and `endpos` limit the match to one character. Calling `match` at every offset can therefore take quadratic time. Immutable `bytes` are borrowed directly. Other contiguous buffers are copied.
 
 ## Choose a package
 
-| Package | Install | What you can do in 0.3.0 |
+| Package | Install | What you can do in 0.4.0 |
 | --- | --- | --- |
-| [recurs-core for Rust](crates/core/README.md) | `cargo add recurs-core@0.3.0` | Inspect compiled programs and execute literals with an interrupt callback. |
-| [recurs for Python](python/README.md) | `python -m pip install recurs==0.3.0` | Compile patterns, search subjects and inspect match spans. |
+| [recurs-core for Rust](crates/core/README.md) | `cargo add recurs-core@0.4.0` | Inspect compiled programs and match with an interrupt callback. |
+| [recurs for Python](python/README.md) | `python -m pip install recurs==0.4.0` | Compile patterns, search subjects and inspect captures and spans. |
 
 For example, the Rust compiler can tell you that `(?P<kind>BUG|BUS)-[0-9]{2,4}` has one named capture, consumes 6 to 8 units and always starts with `BU`. Both packages use the same compiler, which has no external dependencies and never calls Python’s regex engine.
 
 ## Python wheels
 
-Version 0.3.0 ships Linux x86-64 wheels. The [next release matrix](CONTRIBUTING.md#wheel-coverage) covers CPython 3.11–3.15 on Linux and Windows (x86-64 and ARM64) and macOS (Apple Silicon only). Linux wheels target glibc 2.28+ or musl 1.2+.
+The [0.4.0 release matrix](CONTRIBUTING.md#wheel-coverage) covers CPython 3.11–3.15 on Linux and Windows (x86-64 and ARM64) and macOS (Apple Silicon only). Linux wheels target glibc 2.28+ or musl 1.2+.
 
 ## Compatibility
 
-All nine tests assigned to 0.2 and 0.3 pass on each pinned CPython version. Most of the full `test_re` suite still requires features planned for later releases. See the [compatibility results](CONTRIBUTING.md#compatibility-baseline), [initial benchmarks](benchmarks/README.md) and [roadmap](design.md#phase-03-basic-vm-and-literals).
+All 40–42 required package tests through 0.4 pass on each applicable CPython pin on macOS arm64. Most of the full `test_re` suite still requires features planned for later releases. See the [compatibility results](CONTRIBUTING.md#compatibility-baseline), [initial benchmarks](benchmarks/README.md) and [roadmap](design.md#phase-04-branches-repeats-and-captures).
 
 The parser supports up to 96 nested groups. Unicode named escapes, group identifiers beyond Latin-1 and exact `DEBUG` output remain pending.
 

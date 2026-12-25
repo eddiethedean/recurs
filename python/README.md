@@ -1,16 +1,19 @@
-# recurs 0.3.0
+# recurs 0.4.0
 
-Compile Python regular expressions with a Rust core. Search for exact text and byte sequences, including escapes, noncapturing groups and start or end anchors.
+Compile Python regular expressions with a Rust core. Match text and bytes using character classes, dot, anchors, ordered alternatives, greedy and lazy repeats, and named or numbered captures.
 
 ```python
 import recurs
 
-p = recurs.compile(r"BUG-$")
-m = p.search("🔧 BUG-")
+p = recurs.compile(r"(?P<kind>BUG|BUS)-(?P<id>[0-9]+)")
+m = p.search("🔧 BUG-42")
 assert m.re is p
-assert m.span() == (2, 6)
-assert m.group(0) == "BUG-"
-assert p.match("🔧 BUG-") is None
+assert m.span() == (2, 8)
+assert m.group(0) == "BUG-42"
+assert m.groups() == ("BUG", "42")
+assert m["id"] == "42"
+assert m.span("id") == (6, 8)
+assert p.match("🔧 BUG-42") is None
 assert recurs.fullmatch(b"abc", b"abc")
 ```
 
@@ -19,10 +22,10 @@ Use `search` for the first match, `match` for a match at the start and `fullmatc
 ## Install
 
 ```sh
-python -m pip install recurs==0.3.0
+python -m pip install recurs==0.4.0
 ```
 
-Use GIL-enabled CPython 3.11 through 3.15. Version 0.3.0 provides Linux x86-64 wheels for glibc 2.34 or later. The next release targets x86-64 and ARM64 on Linux (glibc 2.28+ or musl 1.2+) and Windows. macOS wheels target Apple Silicon only. On platforms without a compatible wheel, pip builds from source and needs a Rust toolchain with Cargo.
+Use GIL-enabled CPython 3.11 through 3.15. Version 0.4.0 targets x86-64 and ARM64 on Linux (glibc 2.28+ or musl 1.2+) and Windows. macOS wheels target Apple Silicon only. On platforms without a compatible wheel, pip builds from source and needs a Rust toolchain with Cargo.
 
 If you used `rust-re` 0.1.0, install `recurs` and change `import rust_re` to `import recurs`.
 
@@ -54,10 +57,14 @@ with warnings.catch_warnings(record=True) as notices:
     print(notices[0].message)  # Possible set intersection at position 2
 ```
 
-**Preview limits.** A pattern such as `(?P<id>[0-9]+)` compiles and exposes its group metadata. Matching raises `UnsupportedFeature` for classes, captures, repeats, branches, dot, case folding and advanced constructs. Iteration, splitting and replacement also raise this exception. Compilation itself can raise it for named Unicode escapes or `DEBUG`.
+## Preview limits
+
+For text, the default `\w`, `\d` and `\s` categories and their complements raise `UnsupportedFeature` if they need to classify a non-ASCII character. Explicit literals, ranges, dot and ASCII-mode categories work on all code points. For example, `recurs.fullmatch(r"é\d", "é3")` succeeds.
+
+Matching raises `UnsupportedFeature` for case folding, word boundaries, locale-dependent categories, lookaround, backreferences, conditionals, atomic groups and possessive repeats. Iteration, splitting and replacement also raise this exception. Compilation can raise it for named Unicode escapes or `DEBUG`. Ambiguous nested repeats can take exponential time.
 
 Each Python call encodes the entire `str` subject, even when `pos` and `endpos` limit the match to one character. Calling `match` at every offset can therefore take quadratic time. Immutable `bytes` are borrowed directly. Other contiguous buffers are copied.
 
 The parser limits nesting to 96 groups. Group identifiers beyond Latin-1 and exact `DEBUG` output are also pending. The compiler never delegates to the standard library’s regex engine.
 
-[Compatibility results](https://github.com/eddiethedean/recurs/blob/v0.3.0/CONTRIBUTING.md#compatibility-baseline) · [Roadmap](https://github.com/eddiethedean/recurs/blob/v0.3.0/design.md#phase-03-basic-vm-and-literals) · [MIT license](https://github.com/eddiethedean/recurs/blob/v0.3.0/LICENSE)
+[Compatibility results](https://github.com/eddiethedean/recurs/blob/v0.4.0/CONTRIBUTING.md#compatibility-baseline) · [Roadmap](https://github.com/eddiethedean/recurs/blob/v0.4.0/design.md#phase-04-branches-repeats-and-captures) · [MIT license](https://github.com/eddiethedean/recurs/blob/v0.4.0/LICENSE)
