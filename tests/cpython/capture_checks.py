@@ -130,6 +130,8 @@ class CaptureChecks(unittest.TestCase):
             (r"(?:a*?(xx)??z)*", "axxzaz", ((1, 3),)),
             (r"(a){0}", "", ((-1, -1),)),
             (r"((a)?){2,}", "a", ((1, 1), (0, 1))),
+            # A mandatory empty iteration must not block the first optional one.
+            (r"(|a){1,2}", "a", ((0, 1),)),
             (r"(|a)*", "a", ((1, 1),)),
             (r"(|a)*?", "a", ((0, 1),)),
         ]:
