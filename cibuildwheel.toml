@@ -1,0 +1,24 @@
+[tool.cibuildwheel]
+archs = ["native"]
+test-command = [
+    'python -I "{project}/tests/cpython/compile_checks.py" wheel',
+    'python -I "{project}/tests/cpython/literal_checks.py" wheel',
+]
+environment = { MATURIN_PEP517_ARGS = "--locked" }
+
+[tool.cibuildwheel.linux]
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+musllinux-x86_64-image = "musllinux_1_2"
+musllinux-aarch64-image = "musllinux_1_2"
+before-all = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal"
+# Maturin audits and tags the Linux wheel for the requested libc.
+repair-wheel-command = ""
+
+[[tool.cibuildwheel.overrides]]
+select = "*-manylinux_*"
+environment = { PATH = "$HOME/.cargo/bin:$PATH", MATURIN_PEP517_ARGS = "--locked --compatibility manylinux_2_28" }
+
+[[tool.cibuildwheel.overrides]]
+select = "*-musllinux_*"
+environment = { PATH = "$HOME/.cargo/bin:$PATH", MATURIN_PEP517_ARGS = "--locked --compatibility musllinux_1_2" }

@@ -5,10 +5,6 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
-    inputs:
-      upload-release-wheels:
-        type: boolean
-        default: false
 permissions:
   contents: read
   actions: read
@@ -25,7 +21,54 @@ jobs:
           cargo tree --locked -p recurs-core --edges normal,build,dev --prefix none > deps.txt
           if grep -E '^(pyo3|recurs-bindings|regex|fancy-regex|rustpython-sre)' deps.txt; then exit 1; fi
 
+  wheels:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || github.ref_type == 'tag'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, platform: manylinux_x86_64}
+          - {runner: ubuntu-24.04-arm, platform: manylinux_aarch64}
+          - {runner: ubuntu-24.04, platform: musllinux_x86_64}
+          - {runner: ubuntu-24.04-arm, platform: musllinux_aarch64}
+          - {runner: macos-15, platform: macosx_arm64}
+          - {runner: macos-15-intel, platform: macosx_x86_64}
+          - {runner: windows-2025, platform: win_amd64}
+          - {runner: windows-11-arm, platform: win_arm64}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native Rust on Windows ARM64
+        if: matrix.platform == 'win_arm64'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://win.rustup.rs/aarch64 -OutFile rustup-init.exe
+          .\rustup-init.exe -y --profile minimal --default-host aarch64-pc-windows-msvc
+          "$env:USERPROFILE\.cargo\bin" >> $env:GITHUB_PATH
+      - uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
+        env:
+          CIBW_BUILD: 'cp31{1,2,3,4,5}-${{ matrix.platform }}'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-wheel-${{ matrix.platform }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  check-wheels:
+    needs: wheels
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-wheel-*
+          merge-multiple: true
+          path: dist
+      - run: python3 tests/check_wheels.py dist
+
   compatibility:
+    needs: wheels
+    if: ${{ !cancelled() && (needs.wheels.result == 'success' || needs.wheels.result == 'skipped') }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -38,11 +81,19 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-      - name: Build and install release wheel
+      - uses: actions/download-artifact@v4
+        if: needs.wheels.result == 'success'
+        with:
+          name: release-wheel-manylinux_x86_64
+          path: target/wheels
+      - run: python -m pip install maturin==1.14.1
+      - name: Build a local wheel for branch pushes
+        if: needs.wheels.result == 'skipped'
+        run: maturin build --locked --release --compatibility pypi -i python
+      - name: Install the wheel for this interpreter
         run: |
-          python -m pip install maturin==1.14.1
-          maturin build --locked --release --compatibility pypi -i python
-          python -m pip install --no-deps target/wheels/*.whl
+          abi=$(python -c 'import sys; print("cp%d%d" % sys.version_info[:2])')
+          python -m pip install --no-deps target/wheels/recurs-*-$abi-$abi-*.whl
       - run: python tests/cpython/test_harness.py
       - name: Select historical baseline and ownership
         id: reference
@@ -84,12 +135,6 @@ jobs:
           args=()
           if [[ -d target/reference ]]; then args+=(target/reference); fi
           python tests/cpython/run_suite.py "${args[@]}"
-      - uses: actions/upload-artifact@v4
-        if: github.ref_type == 'tag' || inputs.upload-release-wheels
-        with:
-          name: release-wheel-${{ matrix.python }}
-          path: target/wheels/*.whl
-          if-no-files-found: error
       - if: always()
         run: |
           if test -f target/reports/${{ matrix.python }}/summary.md; then
