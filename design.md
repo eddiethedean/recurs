@@ -1,6 +1,6 @@
 # recurs design — A Python-compatible regex engine written in Rust
 
-**Status** — [0.3.0 literal matcher preview](README.md). The standalone VM and Python wheel execute exact literals and anchors. The examples below also describe planned features that currently require CPython.
+**Status** — [0.5.0 matcher preview](README.md). The standalone VM and Python wheel execute literals, classes, anchors, alternatives, repeats, captures, lookaround, backreferences, conditionals and atomic groups. Case folding, word boundaries, complete Unicode classification, locale-dependent matching, iteration, splitting and replacement remain planned. The examples below also describe those features, which currently require CPython.
 
 ## 1. What callers can expect
 
@@ -136,7 +136,7 @@ Each assertion frame saves its return instruction, outer cursor, choice stack de
 3. Restore the outer cursor and repeat state. Discard every choice created inside the assertion. A successful positive assertion keeps its captures and `lastindex` in the outer undo log. A failed positive assertion and both outcomes of a negative assertion restore the entry captures. Invert the inner result for a negative assertion.
 4. If a later instruction fails, an older outer choice can undo those retained captures. It cannot retry alternatives inside a completed assertion. For example, `fullmatch(r"(?=(a|ab))\1", "ab")` fails because the lookahead committed to `a`.
 
-Apply the same choice stack boundary to atomic groups and possessive repeats, retaining the consumed input on success. For nullable repeats, honor mandatory iterations before suppressing another zero-progress iteration at the same position. Preserve remaining alternatives that can consume input.
+Atomic groups commit at group exit. Possessive repeats commit after each completed iteration. Both retain consumed input on success and preserve choices made before entry. See the [0.5 examples](#phase-05-advanced-syntax). For nullable repeats, honor mandatory iterations before suppressing another zero-progress iteration at the same position. In greedy and lazy repeats, preserve remaining alternatives that can consume input.
 
 ### Optimize one behavior at a time
 
@@ -430,7 +430,8 @@ Use identical interpreter pins and runner settings. Block newly failing or unsup
 | 0.2 | Pass the [compiler fixtures and release checks](#phase-02-parser-and-compiler) and all five assigned diagnostic tests on every pin. |
 | 0.3 | Pass the [literal VM fixtures and release checks](#phase-03-basic-vm-and-literals) and the four assigned package tests on every pin. |
 | 0.4 | Pass the [branch, repeat and capture checks](#phase-04-branches-repeats-and-captures) and every assigned package test present in each pinned suite. |
-| 0.5–0.8 | Pass each milestone's fixtures and close its assigned cases before tagging the release. |
+| 0.5 | Pass the [advanced syntax checks](#phase-05-advanced-syntax) and every assigned package test present in each pinned suite. |
+| 0.6–0.8 | Pass each milestone's fixtures and close its assigned cases before tagging the release. |
 | 0.9 | Complete public API, private compiler and robustness checks. Publish any remaining failing test IDs and their causes as blockers for 1.0. |
 | **1.0 and later** | **Pass the full official CPython `test_re` suite on 3.11–3.15** with both the baseline Rust VM and the default optimized wheels. Pass the supplemental tests and meet the performance and memory budgets. |
 
@@ -495,7 +496,7 @@ Each milestone uses a major and minor number. Its first release adds patch numbe
 | 0.2 | `0.2.0` | **[Parser and compiler](#phase-02-parser-and-compiler).** Compile text and bytes to an immutable Rust program. Surface compile diagnostics through the wheel. | Verify syntax, analysis and instruction targets independently. Bound the cost of counted repeats and pass the five assigned CPython tests on every pin. |
 | 0.3 | `0.3.0` | **[Basic VM and literals](#phase-03-basic-vm-and-literals).** Implement the matcher contract, VM, interrupt adapter, subject readers and minimal pattern and match objects. | Literal searches, anchored matches and full matches pass on text and bytes. Inject an interrupt and verify propagation. Record initial timing and memory baselines. |
 | 0.4 | `0.4.0` | **[Branches, repeats and captures](#phase-04-branches-repeats-and-captures).** Execute dot, classes, ordered alternation and greedy and lazy repeats. Restore captures on backtracking. | Pass the opening example, alternative retry, nested capture, unmatched group and zero-progress repeat fixtures. |
-| 0.5 | `0.5.0` | **Advanced syntax.** Implement nested assertions, backreferences, conditionals, atomic groups and possessive repeats. | Verify assertion commitment, outer rollback and atomic boundaries using the section 6 examples and targeted official tests. |
+| 0.5 | `0.5.0` | **[Advanced syntax](#phase-05-advanced-syntax).** Implement nested assertions, backreferences, conditionals, atomic groups and possessive repeats. | Verify assertion commitment, outer rollback and atomic boundaries using the section 6 examples and targeted official tests. |
 | 0.6 | `0.6.0` | **Unicode, bytes and locale.** Generate versioned tables. Borrow immutable text storage for matching and complete case handling, named escapes, bytes-like inputs and match-time locale behavior. | Reproduce the tables, pass the profile checks and verify lone surrogates, invalid UTF-8, buffer lifetime and locale changes. |
 | 0.7 | `0.7.0` | **Iteration and splitting.** Share the cursor across `finditer`, `findall`, `split`, `Pattern.scanner` and `Scanner`. | Test the cursor with a scripted matcher. Check adjacent empty and consuming matches, captured delimiters, scanner actions, mutation and buffer release. |
 | 0.8 | `0.8.0` | **Replacements.** Implement template parsing, `expand`, `sub`, `subn` and callable replacements. | Pass text and bytes cases for invalid templates on misses, deletion, callback order, deferred type errors, exceptions and re-entry. Pass `test_pickling` for compiled patterns so `spawn` can serialize the bound method. Then verify substitution in a supervised child process with `test_regression_gh94675`. |
@@ -648,3 +649,58 @@ Exercise the stack with 50,000 captured iterations and check counts of 65,535 an
 The [reporter](tests/cpython/report.py) and its [self-tests](tests/cpython/test_harness.py) require the nine earlier cases plus the [0.4 targets](tests/cpython/coverage.toml) in the reviewed inventory for each pin. The 0.4 targets add 31 required cases on 3.11, 32 on 3.12–3.14 and 33 on 3.15. Upstream adds `test_character_set_none` in 3.12 and `test_prefixmatch_getitem` in 3.15. A missing, skipped, unsupported or failing required ID blocks release. Check IDs against the inventory independently of what the candidate collects.
 
 Keep the full upstream cases intact. `test_re_fullmatch` and both `REPEAT_ONE` mark regressions exercise assertions in 0.5. The fixture already checks the retries that work without assertions. `test_symbolic_groups` needs both conditional execution and Unicode identifiers in 0.6. Run every suite under the [regression rules](#development-and-release-criteria) against the latest qualifying 0.3.x release. Record verified gains in the [baseline](tests/cpython/baseline.json) and publish all five reports.
+
+### Phase 0.5 (advanced syntax)
+
+**Deliverable.** Execute the [compiler’s existing instructions](crates/core/src/compiler.rs) for lookahead, fixed-width lookbehind, backreferences, conditionals, atomic groups and possessive repeats. Support search, prefix and full matches in the standalone Rust VM and installed wheel for both text and bytes, including `prefixmatch` on 3.15.
+
+#### Execution boundary
+
+Extend `Instruction::supported` in the [VM](crates/core/src/vm.rs) to cover these operations. Keep checking the whole program before matching. Case-insensitive references such as `(a)(?i:\1)`, word boundaries and locale-dependent operations still require 0.6, even inside an unused branch. Preserve the [0.4 category rules](#phase-04-branches-repeats-and-captures). A classification error inside a negative assertion must propagate to the caller. Iteration, splitting and replacement keep their own milestones.
+
+#### Implementation order
+
+1. **Capture reads.** Resolve numbered and named references through the same completed span. `Atom::Ref` fails for an absent group and succeeds without advancing for an empty one. Check remaining input against `endpos` and compare subject units directly. Advance only on complete equality. `Test` takes the yes branch for any participating group, including an empty one. Otherwise jump to the no branch, which can be empty. Never save the unselected branch as a retry. Re-evaluate participation on re-entry.
+2. **Local rollback.** Save the outer cursor, choice depth and undo checkpoint on a VM frame. In 0.4, `State::record` skips logging when the choice stack is empty. Log changes whenever a frame can restore them, even with no pending alternative. Retry only choices above the innermost frame’s saved depth. On exhaustion, resolve that frame before touching older choices. Committing discards local choices while preserving the undo entries needed by outer frames and alternatives.
+3. **Assertions.** Follow the [assertion rules](#nested-assertions-and-rollback) at `Assert` and `EndAssert`. Start lookbehind with checked subtraction from the current position, including before `pos`. Insufficient history fails the inner match. Keep the original `endpos` visible to nested lookahead. Restore the cursor and repeat state on either outcome. Only positive success retains captures and last-group metadata. Apply `fullmatch` and `forbidden_empty` only at the outer `Accept`.
+4. **Atomic groups.** At `EnterAtomic`, save the choice boundary. Permit retries inside the group until `LeaveAtomic`, then commit the consumed interval and captures. A later mismatch may still retry an enclosing branch or repeat. Restore entry state when the group exhausts its choices.
+5. **Possessive repeats.** Try each body greedily, allowing retries within the current attempt. At `Next`, commit that iteration even if the minimum has yet to be reached. On a failed attempt, undo its partial consumption and writes. Exit if the minimum is satisfied, otherwise fail the repeat. Respect the maximum and the [0.4 empty-iteration guard](#phase-04-branches-repeats-and-captures). Keep the last completed captures when a final attempt fails.
+
+**Conditions on open groups.** A repeated group can test itself. Its previous closing offset must reach the new opening offset. In `(?:((?(1)a|b))x)+`, the intervening `x` makes the condition false again. Outside an enclosing general repeat, retrying a branch, a single-unit repeat or a lazy suffix can leave an enclosing close visible when a higher-numbered group has opened. Track that visibility separately from completed spans and `lastindex`. For example, `((a|a(?(1)a|b)))` fully matches `aa`, while wrapping the same expression in a `{1}` repeat restores both marks and matches `ab`. The [advanced fixture](tests/cpython/advanced_checks.py) checks both contexts.
+
+**CPython 3.11 exception.** Use the corrected possessive capture behavior on every profile. CPython 3.11 lacks the [gh-101955](https://github.com/python/cpython/issues/101955) fix. When a later possessive iteration skips a group captured earlier, 3.11.14 can report a wrong span, accept a wrong match or raise `SystemError`. For example, `((x)|y|z)*+` on `xyz` raises there and returns the groups `('z', 'x')` on the other pins. This is a deliberate exception to [host-defined behavior](#proposed-support-matrix). The 3.11 suite has no upstream test for it, so the fixture records the 3.11 host results separately and requires the corrected results from the wheel.
+
+#### Acceptance cases
+
+Run `python -I tests/cpython/advanced_checks.py host` on each [pin](tests/cpython/versions.toml). The [fixture](tests/cpython/advanced_checks.py) checks absolute spans, participation, last-group metadata and diagnostics. Mirror the cases in Rust and include the core-only empty-match guard below.
+
+| Case | Expected result |
+| --- | --- |
+| Search `(?<=(?P<left>.))a(?=!)` in `🔧a!` from 1 | Group zero spans `(1, 2)` and `left` spans `(0, 1)`. Setting `endpos=2` hides the exclamation mark and prevents the match. |
+| Full match `(?=(a\|ab))\1` on `ab` | The assertion commits to `a`. Full match fails. Reversing the alternatives captures `ab` and succeeds. |
+| Full match `(?!(?=(a))b)(?(1)b\|a)` on `a` | Failure at `b` makes the negative assertion succeed. Group 1 is absent, so the conditional takes the second branch. |
+| Full match `(?:(?=(a))a)+a` on `aa` | Giving back an iteration restores group 1 to `(0, 1)`. |
+| Full match `(a)?(?(1)b\|a)` on `a` | Giving back the optional capture changes the condition. Group 1 is absent and `lastindex` is `None`. |
+| Full match `(?>a\|ab)c` and `(?>(a\|ab)c)` on `abc` | The first fails. The second retries inside the group and captures `ab`. |
+| Full match `(aa\|a){2}+` and `(?>(aa\|a){2})` on `aa` | The possessive repeat commits to `aa` and cannot meet its minimum. The ordinary repeat inside the atomic group can retry and capture the second `a` at `(1, 2)`. |
+| Full match `(?:(a)\|(b)){2}+` on `ab` | The second iteration skips group 1, which keeps `(0, 1)`. The 3.11 host reports `(1, 1)`. |
+| Full match `(?:(a)\|b)*+\1` on `ab` | Group 1 keeps `a`, so the reference fails at the end. The 3.11 host matches. |
+| Core search for `(?=a)\|a` on `a` with `forbidden_empty=Some(0)` | Reject the empty result at the outer accept and retry the consuming branch at 0. |
+
+Exercise nested frames up to the parser limit without native recursion. Check the pinned large lookbehind case at width `2**21` and avoid allocating scratch space proportional to the declared width on short input. Poll for interrupts during long reference comparisons, retries and undo. Inject interruption and frame allocation failure with outer choices pending. Both must abort the request immediately, preserve the Python exception or raise `MemoryError`, and leave the program reusable.
+
+#### Release checks
+
+[CI](.github/workflows/ci.yml) runs the advanced fixture against both host and wheel on every pin through the [suite runner](tests/cpython/run_suite.py). The [platform wheel checks](cibuildwheel.toml) run it on each installed wheel. The [literal](tests/cpython/literal_checks.py) and [capture](tests/cpython/capture_checks.py) fixtures check that an unused branch containing new syntax can execute while later features still raise `UnsupportedFeature`.
+
+The [reporter](tests/cpython/report.py) and [harness tests](tests/cpython/test_harness.py) require every [0.5 target](tests/cpython/coverage.toml) present in the reviewed inventory, alongside all earlier requirements. Reject missing, skipped, unsupported or failing required IDs.
+
+| CPython | Through 0.4 | Assigned to 0.5 | Required through 0.5 |
+| --- | ---: | ---: | ---: |
+| 3.11 | 40 | 19 | 59 |
+| 3.12–3.14 | 41 | 21 | 62 |
+| 3.15 | 42 | 21 | 63 |
+
+Three assigned compiler tests already pass on each pin. The 3.12 suite adds `test_fail` and `test_bug_gh101955`. The atomic and possessive regression runs as `test_bug_gh106052` through 3.12 and `test_bug_gh100061` thereafter.
+
+Keep upstream cases intact. The fixture covers invalid numeric conditions and group overflow now. The complete `test_re_groupref_exists_errors` needs Unicode identifier and digit handling in 0.6. The mixed `test_re_groupref_overflow` also checks replacement templates in 0.8. Compare all five suites with the latest qualifying 0.4.x release under the [regression rules](#development-and-release-criteria), publish the reports and record verified gains in the [baseline](tests/cpython/baseline.json).

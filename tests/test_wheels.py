@@ -38,6 +38,18 @@ class WheelChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "win_arm64"):
             check(self.dist, "1.2.3")
 
+    def test_commit_matrix_only_omits_macos(self):
+        for wheel in self.dist.glob("*-macosx_*.whl"):
+            wheel.unlink()
+        check(self.dist, "1.2.3", without_macos=True)
+        with self.assertRaisesRegex(ValueError, "macosx"):
+            check(self.dist, "1.2.3")
+        with self.assertRaisesRegex(ValueError, "require macOS"):
+            check(self.dist, "1.2.3", sdist=True, without_macos=True)
+        (self.dist / "recurs-1.2.3-cp311-cp311-win_arm64.whl").unlink()
+        with self.assertRaisesRegex(ValueError, "win_arm64"):
+            check(self.dist, "1.2.3", without_macos=True)
+
     def test_reject_intel_mac(self):
         (self.dist / "recurs-1.2.3-cp311-cp311-macosx_10_12_x86_64.whl").touch()
         with self.assertRaisesRegex(ValueError, "x86_64"):

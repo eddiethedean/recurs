@@ -184,8 +184,9 @@ class LiteralChecks(unittest.TestCase):
     def test_execution_boundary(self):
         self.assertEqual(re.search(r"(?x:a \# b)", "xa#b").span(), (1, 4))
         self.assertEqual(re.search("a", "aaa").span(), (0, 1))
+        self.assertEqual(re.search("x(?=a)", "xa").span(), (0, 1))
         if re.__name__ == "recurs":
-            for source in ("x(?=a)", "x(?i:a)", r"x\b"):
+            for source in ("x(?i:a)", r"x\b"):
                 p = re.compile(source)
                 for subject in ("", "y", "xa"):
                     with (

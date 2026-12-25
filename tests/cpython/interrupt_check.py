@@ -17,6 +17,7 @@ signal.signal(signal.SIGALRM, interrupt)
 for pattern, subject, retry in [
     (b"a" * 4096 + b"b", b"a" * 250_000, b"a" * 4096 + b"b"),
     (b"^(a|aa)+b", b"a" * 48, b"aab"),
+    (rb"(?!(a|aa)+b)a+|x", b"a" * 48, b"aa"),
 ]:
     p = recurs.compile(pattern)
     signal.setitimer(signal.ITIMER_REAL, 0.02)

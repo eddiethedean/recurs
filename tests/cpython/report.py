@@ -77,10 +77,10 @@ def milestone_errors(wheel, inventory):
     """Select version-specific targets from the reviewed IDs, never the candidate."""
     errors = []
     for short, milestone in TARGETS.items():
-        if milestone not in ("0.2", "0.3", "0.4"):
+        if milestone not in ("0.2", "0.3", "0.4", "0.5"):
             continue
         key = f"test.test_re.{short}"
-        if milestone == "0.4" and key not in inventory:
+        if milestone in ("0.4", "0.5") and key not in inventory:
             continue
         status = wheel.get(key, {}).get("status", "missing")
         if owner(key) != "package" or status != "pass":

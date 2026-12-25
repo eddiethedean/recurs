@@ -16,6 +16,9 @@ pub struct Program {
     facts: Facts,
     pub(crate) code: Vec<Instruction>,
     pub(crate) executable: bool,
+    pub(crate) linear: bool,
+    pub(crate) needs_scratch: bool,
+    pub(crate) short: Option<ShortSearch>,
     counters: usize,
 }
 impl Program {
@@ -52,11 +55,12 @@ impl Program {
 #[derive(Debug)]
 pub(crate) struct Instruction {
     pub(crate) op: Op,
+    pub(crate) keep_close: bool,
+    pub(crate) final_run: bool,
     span: Range<usize>,
     pub(crate) flags: u32,
 }
 #[derive(Debug)]
-#[allow(dead_code)]
 pub(crate) enum Op {
     Atom(Atom),
     Split(usize),
@@ -123,6 +127,47 @@ fn single_unit_repeat(node: &Node) -> bool {
     }
 }
 
+// Only the final character may vary. No shorter arm, capture, or flag
+// change can be discarded by replacing the alternatives with a class.
+fn common_literal_prefix(arms: &[Node], flags: u32) -> Option<(&[Node], Atom)> {
+    use crate::parser::Item;
+    if !(2..=32).contains(&arms.len()) {
+        return None;
+    }
+    let Kind::Seq(first) = &arms[0].kind else {
+        return None;
+    };
+    let (_, head) = first.split_last()?;
+    if head.is_empty() {
+        return None;
+    }
+    let mut endings = Vec::new();
+    for arm in arms {
+        let Kind::Seq(nodes) = &arm.kind else {
+            return None;
+        };
+        let (last, prefix) = nodes.split_last()?;
+        if prefix.len() != head.len() || last.flags != flags {
+            return None;
+        }
+        for (a, b) in prefix.iter().zip(head) {
+            if a.flags != flags
+                || !matches!((&a.kind,&b.kind),(Kind::Atom(Atom::Literal(x)),Kind::Atom(Atom::Literal(y))) if x==y)
+            {
+                return None;
+            }
+        }
+        let Kind::Atom(Atom::Literal(u)) = last.kind else {
+            return None;
+        };
+        if endings.contains(&Item::Literal(u)) {
+            return None;
+        }
+        endings.push(Item::Literal(u));
+    }
+    Some((head, Atom::Set(false, endings)))
+}
+
 impl Program {
     fn valid(&self) -> bool {
         let group = |g: u32| g > 0 && g <= self.groups;
@@ -148,6 +193,8 @@ impl Program {
         let i = self.code.len();
         self.code.push(Instruction {
             op,
+            keep_close: false,
+            final_run: false,
             span: n.span.clone(),
             flags: n.flags,
         });
@@ -164,25 +211,33 @@ impl Program {
             _ => unreachable!(),
         }
     }
-    fn lower(&mut self, n: &Node) {
+    fn lower(&mut self, n: &Node, in_repeat: bool) {
         match &n.kind {
             Kind::Atom(a) => {
                 self.push(n, Op::Atom(a.clone()));
             }
             Kind::Seq(nodes) => {
                 for sub in nodes {
-                    self.lower(sub)
+                    self.lower(sub, in_repeat)
                 }
             }
             Kind::Alt(nodes) => {
+                if let Some((prefix, last)) = common_literal_prefix(nodes, n.flags) {
+                    for v in prefix {
+                        self.lower(v, in_repeat);
+                    }
+                    self.push(n, Op::Atom(last));
+                    return;
+                }
                 let mut exits = vec![];
                 for sub in &nodes[..nodes.len() - 1] {
                     let split = self.push(n, Op::Split(0));
-                    self.lower(sub);
+                    self.code[split].keep_close = !in_repeat;
+                    self.lower(sub, in_repeat);
                     exits.push(self.push(n, Op::Jump(0)));
                     self.patch(split);
                 }
-                self.lower(nodes.last().unwrap());
+                self.lower(nodes.last().unwrap(), in_repeat);
                 for i in exits {
                     self.patch(i);
                 }
@@ -191,22 +246,22 @@ impl Program {
                 if let Some(g) = id {
                     self.push(n, Op::Open(*g));
                 }
-                self.lower(body);
+                self.lower(body, in_repeat);
                 if let Some(g) = id {
                     self.push(n, Op::Close(*g));
                 }
             }
             Kind::Atomic(body) => {
                 self.push(n, Op::EnterAtomic);
-                self.lower(body);
+                self.lower(body, in_repeat);
                 self.push(n, Op::LeaveAtomic);
             }
             Kind::Conditional(g, yes, no) => {
                 let test = self.push(n, Op::Test(*g, 0));
-                self.lower(yes);
+                self.lower(yes, in_repeat);
                 let exit = self.push(n, Op::Jump(0));
                 self.patch(test);
-                self.lower(no);
+                self.lower(no, in_repeat);
                 self.patch(exit);
             }
             Kind::Assert {
@@ -223,7 +278,7 @@ impl Program {
                         end: 0,
                     },
                 );
-                self.lower(body);
+                self.lower(body, in_repeat);
                 self.push(n, Op::EndAssert);
                 self.patch(entry);
             }
@@ -233,12 +288,13 @@ impl Program {
                 mode,
                 body,
             } => {
+                let single_unit = single_unit_repeat(body);
                 let slot = self.counters;
                 self.counters += 1;
                 let entry = self.push(
                     n,
                     Op::Repeat {
-                        single_unit: single_unit_repeat(body),
+                        single_unit,
                         slot,
                         min: *min,
                         max: *max,
@@ -246,13 +302,158 @@ impl Program {
                         end: 0,
                     },
                 );
-                self.lower(body);
+                // Outside a general repeat CPython restores only the mark
+                // limit on branch, single-unit and lazy suffix retries.
+                self.code[entry].keep_close = !in_repeat && (single_unit || *mode == Mode::Lazy);
+                self.lower(
+                    body,
+                    in_repeat || (!single_unit && *mode != Mode::Possessive),
+                );
                 self.push(n, Op::Next(entry));
                 self.patch(entry);
             }
         }
     }
 }
+// Packed searches can finish without any VM state when the entire
+// pattern is a nonempty literal and an optional terminal single-atom run.
+#[derive(Debug)]
+pub(crate) struct ShortSearch {
+    pub literal: [u8; 16],
+    pub len: u8,
+    pub minimum: u8,
+}
+
+impl ShortSearch {
+    fn plan(code: &[Instruction]) -> Option<Self> {
+        let mut literal = [0; 16];
+        let mut n = 0;
+        while let Op::Atom(Atom::Literal(u)) = code[n].op {
+            *literal.get_mut(n)? = u.try_into().ok()?;
+            n += 1;
+        }
+        if n == 0 {
+            return None;
+        }
+        let extra = match code[n].op {
+            Op::Accept => 0,
+            Op::Repeat {
+                single_unit: true,
+                mode: Mode::Greedy | Mode::Possessive,
+                min,
+                end,
+                ..
+            } if end == n + 3
+                && matches!(code[n + 1].op, Op::Atom(_))
+                && matches!(code[end].op, Op::Accept) =>
+            {
+                min
+            }
+            _ => return None,
+        };
+        Some(Self {
+            minimum: (n as u8).checked_add(extra.try_into().ok()?)?,
+            literal,
+            len: n as u8,
+        })
+    }
+}
+
+// A shorter greedy exit cannot help if it leaves an already-consumed
+// character before a disjoint required literal. Inspect only straight-line
+// closes. A lazy run must be immediately followed by the delimiter so
+// that none of its skipped exits can modify captures or attempt a test.
+fn forced_exit(code: &[Instruction], pc: usize) -> bool {
+    let Op::Repeat {
+        single_unit: true,
+        mode: mode @ (Mode::Greedy | Mode::Lazy),
+        end,
+        ..
+    } = code[pc].op
+    else {
+        return false;
+    };
+    if end != pc + 3 {
+        return false;
+    }
+    let lazy = mode == Mode::Lazy;
+    let mut tail = end;
+    while !lazy && matches!(code[tail].op, Op::Close(_)) {
+        tail += 1;
+    }
+    let want = match code[tail].op {
+        Op::Accept => return !lazy,
+        Op::Atom(Atom::Literal(v)) => v,
+        _ => return false,
+    };
+    match &code[pc + 1].op {
+        Op::Atom(Atom::Literal(u)) => *u != want,
+        Op::Atom(Atom::Set(false, items)) => {
+            matches!(items.as_slice(), [crate::parser::Item::Range(lo, hi)] if want < *lo || want > *hi)
+        }
+        _ => false,
+    }
+}
+
+// An enclosing capture is safe to update just once when its entire
+// repeat body is Open, one consuming atom, Close, then the loop back-edge.
+pub(crate) fn captured_atom(code: &[Instruction], pc: usize, end: usize) -> bool {
+    end == pc + 5
+        && matches!(code[pc + 1].op, Op::Open(g) if matches!(code[pc + 3].op, Op::Close(h) if g == h))
+        && matches!(
+            code[pc + 2].op,
+            Op::Atom(Atom::Literal(_) | Atom::Dot | Atom::Category(_) | Atom::Set(..))
+        )
+}
+
+fn optional_tail(code: &[Instruction], pc: usize) -> bool {
+    match code[pc].op {
+        Op::Repeat {
+            mode: Mode::Greedy,
+            min: 0,
+            max: Some(1),
+            end,
+            ..
+        } => end + 1 == code.len() && captured_atom(code, pc, end),
+        _ => false,
+    }
+}
+
+// Prove the first path is sufficient at a given start. Only admit programs
+// with no references, lookaround or branches. No re-execution on failure.
+fn linear(code: &[Instruction]) -> bool {
+    let mut pc = 0;
+    loop {
+        match code[pc].op {
+            Op::Open(_)
+            | Op::Close(_)
+            | Op::Atom(Atom::Literal(_) | Atom::Dot | Atom::Category(_) | Atom::Set(..)) => pc += 1,
+            Op::Repeat {
+                end,
+                mode: Mode::Greedy,
+                single_unit: true,
+                ..
+            } if end == pc + 3 && matches!(code[pc + 1].op, Op::Atom(_)) => {
+                if !code[pc].final_run {
+                    // If the greedy run leaves input that an optional final
+                    // atom can't consume, a shorter run only leaves more.
+                    let mut after = end;
+                    while matches!(code[after].op, Op::Close(_)) {
+                        after += 1
+                    }
+                    if !optional_tail(code, after) {
+                        return false;
+                    }
+                }
+                pc = end;
+            }
+            Op::Repeat { .. } => return optional_tail(code, pc),
+            Op::Accept => return true,
+            _ => return false,
+        }
+    }
+}
+
 pub(crate) fn emit(tree: Tree, facts: Facts) -> Program {
     let mut p = Program {
         profile: tree.profile,
@@ -263,11 +464,38 @@ pub(crate) fn emit(tree: Tree, facts: Facts) -> Program {
         facts,
         code: vec![],
         executable: false,
+        linear: false,
+        needs_scratch: false,
+        short: None,
         counters: 0,
     };
-    p.lower(&tree.root);
+    p.lower(&tree.root, false);
     p.push(&tree.root, Op::Accept);
     p.executable = p.code.iter().all(Instruction::supported);
+    if p.executable {
+        for pc in 0..p.code.len() {
+            if forced_exit(&p.code, pc) {
+                p.code[pc].final_run = true;
+                if let Op::Repeat { mode, .. } = &mut p.code[pc].op {
+                    *mode = Mode::Greedy;
+                }
+            }
+        }
+    }
+    if p.executable && p.groups == 0 {
+        p.short = ShortSearch::plan(&p.code);
+    }
+    // Reuse the existing thread-local choice and frame vectors for
+    // capture-free searches that would otherwise allocate on every call.
+    p.needs_scratch = p.groups == 0
+        && p.code.iter().any(|i| match i.op {
+            Op::Split(_) | Op::Assert { .. } | Op::EnterAtomic => true,
+            Op::Repeat {
+                mode, single_unit, ..
+            } => !single_unit || (mode != Mode::Possessive && !i.final_run),
+            _ => false,
+        });
+    p.linear = p.executable && (1..=32).contains(&p.groups) && linear(&p.code);
     debug_assert!(p.valid());
     p
 }
@@ -288,6 +516,38 @@ mod tests {
         .unwrap();
         let facts = analysis::analyze(&mut tree).unwrap();
         emit(tree, facts)
+    }
+
+    #[test]
+    fn only_disjoint_lazy_exits_can_skip_retries() {
+        for pattern in ["a*?b", "[a-c]{1,4}?d"] {
+            let p = program(pattern.as_bytes());
+            assert!(p.code[0].final_run);
+            assert!(!p.needs_scratch);
+        }
+        for pattern in ["a*?a", "[a-c]*?b", "a*?(?=b)b", "a*?", "a*?(b)"] {
+            let p = program(pattern.as_bytes());
+            assert!(!p.code[0].final_run);
+            assert!(matches!(
+                p.code[0].op,
+                Op::Repeat {
+                    mode: Mode::Lazy,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn only_factor_distinct_literal_endings() {
+        let p = program(b"abc|abd|abe");
+        assert!(matches!(p.code[2].op, Op::Atom(Atom::Set(false, _))));
+        assert!(!p.needs_scratch);
+        for pattern in ["a|ab", "ab|ab", "aa|bb", "ab|a(b)", "ab|a(?i:c)"] {
+            let p = program(pattern.as_bytes());
+            assert!(matches!(p.code[0].op, Op::Split(_)), "{pattern}");
+        }
+        assert!(program(b"(?:ab)+").needs_scratch);
     }
 
     #[test]

@@ -54,7 +54,12 @@ def run(out=None, *, package=PYTHON_PACKAGE):
 if __name__ == "__main__":
     # Only the candidate must satisfy the matching and compiler contracts.
     with tempfile.TemporaryDirectory() as cwd:
-        for fixture in ("compile_checks.py", "literal_checks.py", "capture_checks.py"):
+        for fixture in (
+            "compile_checks.py",
+            "literal_checks.py",
+            "capture_checks.py",
+            "advanced_checks.py",
+        ):
             for mode in ("host", "wheel"):
                 subprocess.run(
                     [sys.executable, "-I", HERE / fixture, mode],
@@ -62,12 +67,18 @@ if __name__ == "__main__":
                     timeout=30,
                     check=True,
                 )
-        subprocess.run(
-            [sys.executable, "-I", HERE / "interrupt_check.py"],
-            cwd=cwd,
-            timeout=10,
-            check=True,
-        )
+        for fixture in (
+            "interrupt_check.py",
+            "optimization_checks.py",
+            "result_checks.py",
+            "linear_checks.py",
+        ):
+            subprocess.run(
+                [sys.executable, "-I", HERE / fixture],
+                cwd=cwd,
+                timeout=10,
+                check=True,
+            )
     version, out = run()
     report(version, PINS[version], out, HERE / "baseline.json")
     if len(sys.argv) > 1:
