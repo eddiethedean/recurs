@@ -6,3 +6,6 @@ license.workspace = true
 repository.workspace = true
 description = "Interpreter-independent core for recurs (0.5 advanced pattern matching)"
 readme = "README.md"
+
+[dependencies]
+memchr = "2.8.4"

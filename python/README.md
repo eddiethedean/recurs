@@ -79,7 +79,9 @@ For text, the default `\w`, `\d` and `\s` categories and their complements raise
 
 Matching raises `UnsupportedFeature` for case folding, word boundaries and locale-dependent categories. Iteration, splitting and replacement also raise this exception. Compilation can raise it for named Unicode escapes or `DEBUG`. Ambiguous nested repeats can take exponential time.
 
-Each Python call encodes the entire `str` subject, even when `pos` and `endpos` limit the match to one character. Calling `match` at every offset can therefore take quadratic time. Immutable `bytes` are borrowed directly. Other contiguous buffers are copied.
+On little-endian x86-64 and ARM64, matching reads CPython’s immutable string data directly. Other architectures use a copy for text. Immutable `bytes` are borrowed directly. Other contiguous buffers are copied.
+
+Module calls cache up to 512 recently used compiled patterns for plain `str` and `bytes` with default flags. Patterns that emit warnings bypass the cache. Use `recurs.purge()` to clear it.
 
 The parser limits nesting to 96 groups. Group identifiers beyond Latin-1 and exact `DEBUG` output are also pending. The compiler never delegates to the standard library’s regex engine.
 

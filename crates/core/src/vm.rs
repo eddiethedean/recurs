@@ -10,9 +10,26 @@ pub trait Subject {
     fn is_bytes(&self) -> bool;
     fn unit_count(&self) -> usize;
     fn unit(&self, at: usize) -> u32;
+    /// Optional contiguous native-endian view of all units. The byte width
+    /// must be 1, 2 or 4 and each value must agree with the unit accessor.
+    fn packed(&self) -> Option<(&[u8], usize)> {
+        None
+    }
+}
+
+fn packed(subject: &dyn Subject) -> Option<(&[u8], usize)> {
+    let (data, width) = subject.packed()?;
+    (matches!(width, 1 | 2 | 4) && subject.unit_count().checked_mul(width) == Some(data.len()))
+        .then_some((data, width))
 }
 
 impl Subject for Source<'_> {
+    fn packed(&self) -> Option<(&[u8], usize)> {
+        match self {
+            Self::Bytes(s) => Some((s, 1)),
+            _ => None,
+        }
+    }
     fn is_bytes(&self) -> bool {
         matches!(self, Self::Bytes(_))
     }
@@ -165,6 +182,40 @@ fn consumes(atom: &Atom, flags: u32, unit: u32, work: &mut Work<'_>) -> Result<b
     }
 }
 
+// This loop is only used when the caller cannot retry a shorter run.
+fn consume_run(
+    atom: &Atom,
+    flags: u32,
+    subject: &dyn Subject,
+    mut at: usize,
+    limit: usize,
+    work: &mut Work<'_>,
+) -> Result<usize, MatchError> {
+    if let Atom::Literal(u) = atom {
+        if let Some((data, 1)) = packed(subject) {
+            if let Ok(byte) = u8::try_from(*u) {
+                let block = [byte; 32];
+                while limit - at >= 32 {
+                    work.tick()?;
+                    if data[at..at + 32] != block {
+                        break;
+                    }
+                    at += 32;
+                    work.remaining = work.remaining.saturating_sub(31);
+                }
+            }
+        }
+    }
+    while at < limit {
+        work.tick()?;
+        if !consumes(atom, flags, subject.unit(at), work)? {
+            break;
+        }
+        at += 1;
+    }
+    Ok(at)
+}
+
 fn anchor(kind: char, flags: u32, r: Request<'_>, at: usize) -> bool {
     let multi = flags & MULTILINE != 0;
     let endpos = r.window.endpos;
@@ -267,7 +318,7 @@ impl State {
             choices: vec![],
             frames: vec![],
             log: vec![],
-            repeats: slots(p.counter_slots())?,
+            repeats: vec![],
             opens: slots(groups)?,
             highest: 0,
             touched: vec![],
@@ -394,6 +445,12 @@ impl State {
         else {
             unreachable!()
         };
+        if self.repeats.len() <= slot {
+            self.repeats
+                .try_reserve(slot + 1 - self.repeats.len())
+                .map_err(|_| MatchError::Memory)?;
+            self.repeats.resize(slot + 1, Counter::default());
+        }
         let old = self.repeats[slot];
         let mut history = History::default();
         if mode == Mode::Possessive {
@@ -654,9 +711,77 @@ impl Vm<'_> {
             Op::Atom(Atom::Literal(unit)) => Some(unit),
             _ => None,
         };
-        for start in self.candidates(r) {
+        let mut starts = self.candidates(r);
+        // Small one-byte subjects: skip only the initial run of misses,
+        // without building a substring finder.
+        if r.mode == MatchMode::Search
+            && (4..64).contains(&starts.end().saturating_sub(*starts.start()))
+        {
+            if let Some(u) = first.and_then(|u| u8::try_from(u).ok()) {
+                if let Some((bytes, 1)) = packed(r.subject) {
+                    work.tick()?;
+                    let Some(delta) = memchr::memchr(u, &bytes[starts.clone()]) else {
+                        return Ok(None);
+                    };
+                    work.remaining -= delta;
+                    starts = (*starts.start() + delta)..=*starts.end();
+                }
+            }
+        }
+        // Only use a contiguous run of leading literal instructions. An
+        // assertion or capture before a required prefix can have side effects.
+        let scan = if first.is_some()
+            && r.mode == MatchMode::Search
+            && starts.end().saturating_sub(*starts.start()) >= 64
+        {
+            packed(r.subject)
+        } else {
+            None
+        };
+        let mut needle = [0u8; 64];
+        let mut width = 0;
+        let finder = scan.and_then(|(_, stride)| {
+            for ins in code.iter().take(16) {
+                let Op::Atom(Atom::Literal(u)) = ins.op else {
+                    break;
+                };
+                let dst = &mut needle[width * stride..(width + 1) * stride];
+                match stride {
+                    1 if u <= 255 => dst[0] = u as u8,
+                    2 if u <= 65535 => dst.copy_from_slice(&(u as u16).to_ne_bytes()),
+                    4 => dst.copy_from_slice(&u.to_ne_bytes()),
+                    _ => break,
+                }
+                width += 1;
+            }
+            (width > 0).then(|| memchr::memmem::Finder::new(&needle[..width * stride]))
+        });
+        while let Some(mut start) = starts.next() {
             let (mut pc, mut at) = (0, start);
-            if let Some(unit) = first {
+            if let (Some((bytes, stride)), Some(finder)) = (scan, finder.as_ref()) {
+                work.tick()?;
+                let last = *starts.end();
+                let count = (last - start + 1).min(1 + work.remaining);
+                let end = start + count;
+                // Every candidate fits the minimum width, including the prefix.
+                let Some(delta) = finder.find(&bytes[start * stride..(end + width - 1) * stride])
+                else {
+                    work.remaining -= count - 1;
+                    starts = end..=last;
+                    continue;
+                };
+                // A byte hit between code points cannot start a match.
+                let unaligned = delta % stride != 0;
+                let delta = delta / stride;
+                work.remaining -= delta;
+                start += delta;
+                starts = start + 1..=last;
+                if unaligned {
+                    continue;
+                }
+                pc = width;
+                at = start + width;
+            } else if let Some(unit) = first {
                 work.tick()?;
                 if at >= r.window.endpos || r.subject.unit(at) != unit {
                     continue;
@@ -750,6 +875,32 @@ impl Vm<'_> {
                     Op::Repeat {
                         single_unit: true, ..
                     } if at > r.window.endpos => false,
+                    // No fallback can improve a terminal greedy run or
+                    // change the committed length of a possessive run.
+                    Op::Repeat {
+                        single_unit: true,
+                        mode,
+                        min,
+                        max,
+                        end,
+                        ..
+                    } if end == pc + 3
+                        && matches!(code[pc + 1].op, Op::Atom(_))
+                        && (mode == Mode::Possessive
+                            || (mode == Mode::Greedy && matches!(code[end].op, Op::Accept))) =>
+                    {
+                        let body = &code[pc + 1];
+                        let Op::Atom(ref atom) = body.op else {
+                            unreachable!()
+                        };
+                        let begin = at;
+                        let limit = max.map_or(r.window.endpos, |n| {
+                            r.window.endpos.min(at.saturating_add(n as usize))
+                        });
+                        at = consume_run(atom, body.flags, r.subject, begin, limit, &mut work)?;
+                        next = end;
+                        at - begin >= min as usize
+                    }
                     Op::Repeat { .. } => {
                         next = state.repeat(code, pc, at, false, &mut work)?;
                         true

@@ -67,12 +67,13 @@ if __name__ == "__main__":
                     timeout=30,
                     check=True,
                 )
-        subprocess.run(
-            [sys.executable, "-I", HERE / "interrupt_check.py"],
-            cwd=cwd,
-            timeout=10,
-            check=True,
-        )
+        for fixture in ("interrupt_check.py", "optimization_checks.py"):
+            subprocess.run(
+                [sys.executable, "-I", HERE / fixture],
+                cwd=cwd,
+                timeout=10,
+                check=True,
+            )
     version, out = run()
     report(version, PINS[version], out, HERE / "baseline.json")
     if len(sys.argv) > 1:

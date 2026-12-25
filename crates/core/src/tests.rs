@@ -422,11 +422,27 @@ fn vm_empty_guard_and_errors() {
 }
 
 #[test]
+fn packed_prefix_retries_overlapping_hits_across_poll_boundaries() {
+    let p = compile(profile(), Source::Bytes(b"aba[0-9]+"), 0)
+        .result
+        .unwrap();
+    let mut bytes = vec![b'x'; 4094];
+    bytes.extend_from_slice(b"ababa42");
+    let subject = Source::Bytes(&bytes);
+    let r = request(&subject, 0, isize::MAX);
+    assert_eq!(p.find(r, &mut Polls(2)).unwrap().unwrap().span, 4096..4101);
+    let r = request(&subject, 0, 4099);
+    assert_eq!(p.find(r, &mut Polls(2)).unwrap(), None);
+}
+
+#[test]
 fn interrupts_stop_scans_and_long_literals() {
     let units = vec![97; 10000];
     let subject = Source::Text(&units);
     for (p, mode, hit) in [
         (ok("b"), MatchMode::Search, false),
+        (ok("abcd"), MatchMode::Search, false),
+        (ok("a++"), MatchMode::Full, true),
         (ok(&"a".repeat(units.len())), MatchMode::Full, true),
     ] {
         let mut r = request(&subject, 0, isize::MAX);

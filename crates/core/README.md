@@ -1,6 +1,6 @@
 # recurs-core 0.5.0
 
-Compile Python regular expressions in Rust and inspect their structure without running a Python interpreter. The crate has zero external dependencies. Choose a CPython profile from 3.11 through 3.15 to select the syntax rules.
+Compile Python regular expressions in Rust and inspect their structure without running a Python interpreter. The matcher uses `memchr` for literal scans. Choose a CPython profile from 3.11 through 3.15 to select the syntax rules.
 
 **Matcher preview.** Version 0.5 adds nested lookaround, case-sensitive backreferences, conditionals, atomic groups and possessive repeats. Lookbehind requires a fixed width. Unsupported operations such as case folding and word boundaries return `MatchError::Unsupported` before scanning. Default text categories such as `\w` also return that error when they need to classify a non-ASCII character. Explicit ranges work on all code points.
 

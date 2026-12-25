@@ -1,7 +1,7 @@
 use pyo3::{
     exceptions::{PyImportError, PyMemoryError, PyTypeError, PyValueError},
     prelude::*,
-    types::{PyDict, PyTuple},
+    types::{PyBytes, PyDict, PyMappingProxy, PyString, PyStringData, PyTuple},
 };
 use recurs_core::{
     ErrorKind, InterruptCheck, MatchError, MatchMode, Profile, Program, Request, SearchWindow,
@@ -20,80 +20,215 @@ impl InterruptCheck for Signals<'_> {
     }
 }
 
-// The Python wrapper supplies immutable bytes, ASCII or surrogate-preserving UTF-32.
 struct Input<'a> {
-    data: &'a [u8],
+    data: PyStringData<'a>,
     binary: bool,
-    wide: bool,
 }
 impl Subject for Input<'_> {
+    fn packed(&self) -> Option<(&[u8], usize)> {
+        Some((self.data.as_bytes(), self.data.value_width_bytes()))
+    }
     fn is_bytes(&self) -> bool {
         self.binary
     }
     fn unit_count(&self) -> usize {
-        if self.wide {
-            self.data.len() / 4
-        } else {
-            self.data.len()
+        match self.data {
+            PyStringData::Ucs1(s) => s.len(),
+            PyStringData::Ucs2(s) => s.len(),
+            PyStringData::Ucs4(s) => s.len(),
         }
     }
     fn unit(&self, i: usize) -> u32 {
-        if self.wide {
-            u32::from_le_bytes(self.data[4 * i..4 * i + 4].try_into().unwrap())
-        } else {
-            self.data[i].into()
+        match self.data {
+            PyStringData::Ucs1(s) => s[i] as u32,
+            PyStringData::Ucs2(s) => s[i] as u32,
+            PyStringData::Ucs4(s) => s[i],
         }
     }
 }
 
-type MatchData<'py> = (usize, usize, Bound<'py, PyTuple>, Option<u32>);
+#[pyclass(frozen, module = "recurs")]
+struct Match {
+    #[pyo3(get)]
+    re: Py<PyAny>,
+    #[pyo3(get)]
+    string: Py<PyAny>,
+    #[pyo3(get)]
+    pos: usize,
+    #[pyo3(get)]
+    endpos: usize,
+    record: recurs_core::MatchRecord,
+    spans: pyo3::sync::PyOnceLock<Py<PyTuple>>,
+}
 
-#[pyclass(frozen)]
-struct Compiled(Program);
+#[pymethods]
+impl Match {
+    fn __traverse__(
+        &self,
+        visit: pyo3::class::PyVisit<'_>,
+    ) -> Result<(), pyo3::class::PyTraverseError> {
+        visit.call(&self.re)?;
+        visit.call(&self.string)
+    }
+
+    #[getter]
+    fn lastindex(&self) -> Option<u32> {
+        self.record.lastindex
+    }
+
+    #[getter]
+    fn regs<'py>(&self, py: Python<'py>) -> PyResult<Py<PyTuple>> {
+        let spans = self.spans.get_or_try_init(py, || {
+            PyTuple::new(py, (0..self.record.groups.len() + 1).map(|i| self._span(i)))
+                .map(Bound::unbind)
+        })?;
+        Ok(spans.clone_ref(py))
+    }
+    fn _span(&self, i: usize) -> (isize, isize) {
+        let span = if i == 0 {
+            Some(&self.record.span)
+        } else {
+            self.record.groups.get(i - 1).and_then(Option::as_ref)
+        };
+        span.map_or((-1, -1), |s| (s.start as isize, s.end as isize))
+    }
+}
+
+#[pyclass(frozen, module = "recurs", name = "Pattern", weakref)]
+struct Compiled {
+    program: Program,
+    #[pyo3(get)]
+    pattern: Py<PyAny>,
+    names: pyo3::sync::PyOnceLock<Py<PyMappingProxy>>,
+}
 
 #[pymethods]
 impl Compiled {
+    fn __traverse__(
+        &self,
+        visit: pyo3::class::PyVisit<'_>,
+    ) -> Result<(), pyo3::class::PyTraverseError> {
+        visit.call(&self.pattern)
+    }
+
     #[getter]
     fn flags(&self) -> i32 {
-        self.0.flags() as i32
+        self.program.flags() as i32
     }
     #[getter]
     fn groups(&self) -> u32 {
-        self.0.groups()
+        self.program.groups()
     }
     #[getter]
-    fn groupindex<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        // Python exposes names in definition order. The core map sorts by name.
-        let mut names: Vec<_> = self.0.group_names().iter().collect();
-        names.sort_unstable_by_key(|(_, group)| **group);
-        let index = PyDict::new(py);
-        for (name, group) in names {
-            index.set_item(name, group)?;
-        }
-        Ok(index)
+    fn groupindex(&self, py: Python<'_>) -> PyResult<Py<PyMappingProxy>> {
+        let value = self.names.get_or_try_init(py, || -> PyResult<_> {
+            // Python exposes names in definition order. The core map sorts by name.
+            let mut names: Vec<_> = self.program.group_names().iter().collect();
+            names.sort_unstable_by_key(|(_, group)| **group);
+            let index = PyDict::new(py);
+            for (name, group) in names {
+                index.set_item(name, group)?;
+            }
+            Ok(PyMappingProxy::new(py, index.as_mapping()).unbind())
+        })?;
+        Ok(value.clone_ref(py))
     }
-
-    fn find<'py>(
-        &self,
-        py: Python<'py>,
-        data: &[u8],
-        wide: bool,
+    #[pyo3(signature=(string,pos=0,endpos=isize::MAX))]
+    fn search<'py>(
+        slf: &Bound<'py, Self>,
+        string: &Bound<'py, PyAny>,
         pos: isize,
         endpos: isize,
-        mode: &str,
-    ) -> PyResult<Option<MatchData<'py>>> {
-        let subject = Input {
-            data,
-            binary: self.0.is_bytes(),
-            wide,
+    ) -> PyResult<Option<Match>> {
+        slf.get()
+            .find(slf.as_any(), string, pos, endpos, MatchMode::Search)
+    }
+    #[pyo3(signature=(string,pos=0,endpos=isize::MAX))]
+    fn r#match<'py>(
+        slf: &Bound<'py, Self>,
+        string: &Bound<'py, PyAny>,
+        pos: isize,
+        endpos: isize,
+    ) -> PyResult<Option<Match>> {
+        slf.get()
+            .find(slf.as_any(), string, pos, endpos, MatchMode::Prefix)
+    }
+    #[pyo3(signature=(string,pos=0,endpos=isize::MAX))]
+    fn fullmatch<'py>(
+        slf: &Bound<'py, Self>,
+        string: &Bound<'py, PyAny>,
+        pos: isize,
+        endpos: isize,
+    ) -> PyResult<Option<Match>> {
+        slf.get()
+            .find(slf.as_any(), string, pos, endpos, MatchMode::Full)
+    }
+}
+
+impl Compiled {
+    fn find<'py>(
+        &self,
+        owner: &Bound<'py, PyAny>,
+        string: &Bound<'py, PyAny>,
+        pos: isize,
+        endpos: isize,
+        mode: MatchMode,
+    ) -> PyResult<Option<Match>> {
+        let py = owner.py();
+        let copy;
+        let data = if string.is_instance_of::<PyString>() {
+            if self.program.is_bytes() {
+                return Err(PyTypeError::new_err(
+                    "cannot use a bytes pattern on a string-like object",
+                ));
+            }
+            string
+        } else if self.program.is_bytes() && string.is_instance_of::<PyBytes>() {
+            string
+        } else {
+            copy = owner.call_method1("_buffer", (string,))?;
+            &copy
         };
+        let binary = self.program.is_bytes();
+        #[cfg(not(all(
+            target_endian = "little",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        let points: Vec<u32>;
+        let data = if binary {
+            PyStringData::Ucs1(data.cast::<PyBytes>()?.as_bytes())
+        } else {
+            let text = data.cast::<PyString>()?;
+            // SAFETY: PyO3 reads CPython's Unicode bitfields. Limit this to
+            // the little-endian wheel architectures tested with all three
+            // storage widths. The GIL and owner stay live through the scan.
+            // Only offsets and strong Python references escape this call.
+            #[cfg(all(
+                target_endian = "little",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            unsafe {
+                text.data()?
+            }
+            #[cfg(not(all(
+                target_endian = "little",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )))]
+            {
+                let encoded = py
+                    .get_type::<PyString>()
+                    .call_method1("encode", (text, "utf-32-le", "surrogatepass"))?;
+                points = encoded
+                    .cast::<PyBytes>()?
+                    .as_bytes()
+                    .chunks_exact(4)
+                    .map(|chunk| u32::from_le_bytes(chunk.try_into().unwrap()))
+                    .collect();
+                PyStringData::Ucs4(&points)
+            }
+        };
+        let subject = Input { data, binary };
         let window = SearchWindow::new(subject.unit_count(), pos, endpos);
-        let mode = match mode {
-            "search" => MatchMode::Search,
-            "match" => MatchMode::Prefix,
-            "fullmatch" => MatchMode::Full,
-            _ => return Err(PyValueError::new_err("unknown operation")),
-        };
         let request = Request {
             subject: &subject,
             window,
@@ -102,23 +237,16 @@ impl Compiled {
             forbidden_empty: None,
         };
         let mut signals = Signals { py, pending: None };
-        match self.0.find(request, &mut signals) {
+        match self.program.find(request, &mut signals) {
             Ok(None) => Ok(None),
-            Ok(Some(m)) => {
-                // Python object sizes and offsets are bounded by Py_ssize_t.
-                let spans = PyTuple::new(
-                    py,
-                    (0..m.groups.len() + 1).map(|i| {
-                        let span = if i == 0 {
-                            Some(&m.span)
-                        } else {
-                            m.groups[i - 1].as_ref()
-                        };
-                        span.map_or((-1, -1), |s| (s.start as isize, s.end as isize))
-                    }),
-                )?;
-                Ok(Some((window.pos, window.endpos, spans, m.lastindex)))
-            }
+            Ok(Some(record)) => Ok(Some(Match {
+                re: owner.clone().unbind(),
+                string: string.clone().unbind(),
+                pos: window.pos,
+                endpos: window.endpos,
+                record,
+                spans: pyo3::sync::PyOnceLock::new(),
+            })),
             Err(MatchError::Memory) => Err(PyMemoryError::new_err("cannot grow regex VM state")),
             Err(MatchError::Interrupted) => Err(signals.pending.expect("signal exception")),
             Err(MatchError::Unsupported) => Err(UnsupportedFeature::new_err(
@@ -152,6 +280,7 @@ fn compile(
     binary: bool,
     flags: u32,
     digit_limit: usize,
+    source_obj: Py<PyAny>,
 ) -> PyResult<(Vec<Warning>, Option<Diagnostic>, Option<Compiled>)> {
     let mut points = Vec::new();
     let source = if binary {
@@ -176,7 +305,17 @@ fn compile(
         .map(|w| (w.message, w.position, w.deprecated))
         .collect();
     let e = match output.result {
-        Ok(program) => return Ok((warnings, None, Some(Compiled(program)))),
+        Ok(program) => {
+            return Ok((
+                warnings,
+                None,
+                Some(Compiled {
+                    program,
+                    pattern: source_obj,
+                    names: pyo3::sync::PyOnceLock::new(),
+                }),
+            ))
+        }
         Err(e) => e,
     };
     let kind = match e.kind {
@@ -199,6 +338,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "UnsupportedFeature",
         m.py().get_type::<UnsupportedFeature>(),
     )?;
+    m.add_class::<Match>()?;
+    m.add_class::<Compiled>()?;
     m.add_function(wrap_pyfunction!(compile, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add("unicode_version", profile(m.py())?.unicode)
