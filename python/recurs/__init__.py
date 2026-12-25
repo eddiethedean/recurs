@@ -22,11 +22,12 @@ class _PatternMethods:
     findall = finditer = split = sub = subn = scanner = _pending
 
     def __repr__(self):
-        bits = self.flags & 0xFFFFFFFF
+        bits = self.flags
+        if bits == 0 or (bits == 32 and isinstance(self.pattern, str)):
+            return f"re.compile({repr(self.pattern)[:200]})"
+        bits &= 0xFFFFFFFF
         if isinstance(self.pattern, str):
             bits &= ~int(RegexFlag.UNICODE)
-        if not bits:
-            return f"re.compile({repr(self.pattern)[:200]})"
         parts = []
         for name in (
             "TEMPLATE",
@@ -47,14 +48,6 @@ class _PatternMethods:
             parts.append(hex(bits))
         suffix = ", " + "|".join(parts) if parts else ""
         return f"re.compile({repr(self.pattern)[:200]}{suffix})"
-
-    def __eq__(self, other):
-        if not isinstance(other, Pattern):
-            return NotImplemented
-        return self.flags == other.flags and self.pattern == other.pattern
-
-    def __hash__(self):
-        return hash((self.pattern, self.flags))
 
     def __copy__(self):
         return self
@@ -90,8 +83,6 @@ for _key in (
     "__copy__",
     "__deepcopy__",
     "__repr__",
-    "__eq__",
-    "__hash__",
     "findall",
     "finditer",
     "split",

@@ -17,6 +17,7 @@ pub struct Program {
     pub(crate) code: Vec<Instruction>,
     pub(crate) executable: bool,
     pub(crate) linear: bool,
+    pub(crate) needs_scratch: bool,
     pub(crate) short: Option<ShortSearch>,
     counters: usize,
 }
@@ -126,6 +127,47 @@ fn single_unit_repeat(node: &Node) -> bool {
     }
 }
 
+// Only the final character may vary. No shorter arm, capture, or flag
+// change can be discarded by replacing the alternatives with a class.
+fn common_literal_prefix(arms: &[Node], flags: u32) -> Option<(&[Node], Atom)> {
+    use crate::parser::Item;
+    if !(2..=32).contains(&arms.len()) {
+        return None;
+    }
+    let Kind::Seq(first) = &arms[0].kind else {
+        return None;
+    };
+    let (_, head) = first.split_last()?;
+    if head.is_empty() {
+        return None;
+    }
+    let mut endings = Vec::new();
+    for arm in arms {
+        let Kind::Seq(nodes) = &arm.kind else {
+            return None;
+        };
+        let (last, prefix) = nodes.split_last()?;
+        if prefix.len() != head.len() || last.flags != flags {
+            return None;
+        }
+        for (a, b) in prefix.iter().zip(head) {
+            if a.flags != flags
+                || !matches!((&a.kind,&b.kind),(Kind::Atom(Atom::Literal(x)),Kind::Atom(Atom::Literal(y))) if x==y)
+            {
+                return None;
+            }
+        }
+        let Kind::Atom(Atom::Literal(u)) = last.kind else {
+            return None;
+        };
+        if endings.contains(&Item::Literal(u)) {
+            return None;
+        }
+        endings.push(Item::Literal(u));
+    }
+    Some((head, Atom::Set(false, endings)))
+}
+
 impl Program {
     fn valid(&self) -> bool {
         let group = |g: u32| g > 0 && g <= self.groups;
@@ -180,6 +222,13 @@ impl Program {
                 }
             }
             Kind::Alt(nodes) => {
+                if let Some((prefix, last)) = common_literal_prefix(nodes, n.flags) {
+                    for v in prefix {
+                        self.lower(v, in_repeat);
+                    }
+                    self.push(n, Op::Atom(last));
+                    return;
+                }
                 let mut exits = vec![];
                 for sub in &nodes[..nodes.len() - 1] {
                     let split = self.push(n, Op::Split(0));
@@ -266,7 +315,7 @@ impl Program {
         }
     }
 }
-// Short packed searches can finish without any VM state when the entire
+// Packed searches can finish without any VM state when the entire
 // pattern is a nonempty literal and an optional terminal single-atom run.
 #[derive(Debug)]
 pub(crate) struct ShortSearch {
@@ -312,11 +361,12 @@ impl ShortSearch {
 
 // A shorter greedy exit cannot help if it leaves an already-consumed
 // character before a disjoint required literal. Inspect only straight-line
-// closes. Do not skip tests, references, jumps or assertions.
-fn final_run(code: &[Instruction], pc: usize) -> bool {
+// closes. A lazy run must be immediately followed by the delimiter so
+// that none of its skipped exits can modify captures or attempt a test.
+fn forced_exit(code: &[Instruction], pc: usize) -> bool {
     let Op::Repeat {
         single_unit: true,
-        mode: Mode::Greedy,
+        mode: mode @ (Mode::Greedy | Mode::Lazy),
         end,
         ..
     } = code[pc].op
@@ -326,12 +376,13 @@ fn final_run(code: &[Instruction], pc: usize) -> bool {
     if end != pc + 3 {
         return false;
     }
+    let lazy = mode == Mode::Lazy;
     let mut tail = end;
-    while matches!(code[tail].op, Op::Close(_)) {
+    while !lazy && matches!(code[tail].op, Op::Close(_)) {
         tail += 1;
     }
     let want = match code[tail].op {
-        Op::Accept => return true,
+        Op::Accept => return !lazy,
         Op::Atom(Atom::Literal(v)) => v,
         _ => return false,
     };
@@ -414,6 +465,7 @@ pub(crate) fn emit(tree: Tree, facts: Facts) -> Program {
         code: vec![],
         executable: false,
         linear: false,
+        needs_scratch: false,
         short: None,
         counters: 0,
     };
@@ -422,12 +474,27 @@ pub(crate) fn emit(tree: Tree, facts: Facts) -> Program {
     p.executable = p.code.iter().all(Instruction::supported);
     if p.executable {
         for pc in 0..p.code.len() {
-            p.code[pc].final_run = final_run(&p.code, pc);
+            if forced_exit(&p.code, pc) {
+                p.code[pc].final_run = true;
+                if let Op::Repeat { mode, .. } = &mut p.code[pc].op {
+                    *mode = Mode::Greedy;
+                }
+            }
         }
     }
     if p.executable && p.groups == 0 {
         p.short = ShortSearch::plan(&p.code);
     }
+    // Reuse the existing thread-local choice and frame vectors for
+    // capture-free searches that would otherwise allocate on every call.
+    p.needs_scratch = p.groups == 0
+        && p.code.iter().any(|i| match i.op {
+            Op::Split(_) | Op::Assert { .. } | Op::EnterAtomic => true,
+            Op::Repeat {
+                mode, single_unit, ..
+            } => !single_unit || (mode != Mode::Possessive && !i.final_run),
+            _ => false,
+        });
     p.linear = p.executable && (1..=32).contains(&p.groups) && linear(&p.code);
     debug_assert!(p.valid());
     p
@@ -449,6 +516,38 @@ mod tests {
         .unwrap();
         let facts = analysis::analyze(&mut tree).unwrap();
         emit(tree, facts)
+    }
+
+    #[test]
+    fn only_disjoint_lazy_exits_can_skip_retries() {
+        for pattern in ["a*?b", "[a-c]{1,4}?d"] {
+            let p = program(pattern.as_bytes());
+            assert!(p.code[0].final_run);
+            assert!(!p.needs_scratch);
+        }
+        for pattern in ["a*?a", "[a-c]*?b", "a*?(?=b)b", "a*?", "a*?(b)"] {
+            let p = program(pattern.as_bytes());
+            assert!(!p.code[0].final_run);
+            assert!(matches!(
+                p.code[0].op,
+                Op::Repeat {
+                    mode: Mode::Lazy,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn only_factor_distinct_literal_endings() {
+        let p = program(b"abc|abd|abe");
+        assert!(matches!(p.code[2].op, Op::Atom(Atom::Set(false, _))));
+        assert!(!p.needs_scratch);
+        for pattern in ["a|ab", "ab|ab", "aa|bb", "ab|a(b)", "ab|a(?i:c)"] {
+            let p = program(pattern.as_bytes());
+            assert!(matches!(p.code[0].op, Op::Split(_)), "{pattern}");
+        }
+        assert!(program(b"(?:ab)+").needs_scratch);
     }
 
     #[test]

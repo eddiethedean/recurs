@@ -62,6 +62,14 @@ struct Match {
     spans: pyo3::sync::PyOnceLock<Py<PyTuple>>,
 }
 
+impl Drop for Match {
+    fn drop(&mut self) {
+        if !self.record.groups.is_empty() {
+            self.record.recycle_groups();
+        }
+    }
+}
+
 // Distinguish an omitted group from an explicit None.
 struct Group<'a, 'py>(Option<Borrowed<'a, 'py, PyAny>>);
 impl<'a, 'py> FromPyObject<'a, 'py> for Group<'a, 'py> {
@@ -90,6 +98,15 @@ fn copy_array<'py>(s: &Bound<'py, PyAny>, start: usize, end: usize) -> PyResult<
     let bytes = buffer
         .as_slice(py)
         .ok_or_else(|| PyTypeError::new_err("expected contiguous buffer"))?;
+    copy_range(py, bytes, start, end)
+}
+
+fn copy_range<'py>(
+    py: Python<'py>,
+    bytes: &[pyo3::buffer::ReadOnlyCell<u8>],
+    start: usize,
+    end: usize,
+) -> PyResult<Bound<'py, PyAny>> {
     let slice = &bytes[start.min(bytes.len())..end.min(bytes.len())];
     Ok(PyBytes::new_with(py, slice.len(), |out| {
         for (dst, src) in out.iter_mut().zip(slice) {
@@ -101,6 +118,7 @@ fn copy_array<'py>(s: &Bound<'py, PyAny>, start: usize, end: usize) -> PyResult<
 }
 
 impl Match {
+    #[inline(always)]
     fn index(&self, group: Group<'_, '_>) -> PyResult<usize> {
         let Some(key) = group.0 else { return Ok(0) };
         let py = key.py();
@@ -136,6 +154,7 @@ impl Match {
         span.map_or((-1, -1), |s| (s.start as isize, s.end as isize))
     }
 
+    #[inline(always)]
     fn value<'py>(
         &self,
         py: Python<'py>,
@@ -237,6 +256,44 @@ impl Match {
         py: Python<'py>,
         default: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyTuple>> {
+        let text = self.string.bind(py);
+        if text.is_instance_of::<PyString>() {
+            // SAFETY: the checked Unicode string is live throughout extraction.
+            // Match offsets are code points and the C API returns an owned reference.
+            return PyTuple::new(
+                py,
+                self.record.groups.iter().map(|span| {
+                    Value(match span {
+                        Some(s) => unsafe {
+                            Bound::from_owned_ptr_or_err(
+                                py,
+                                ffi::PyUnicode_Substring(
+                                    text.as_ptr(),
+                                    s.start as isize,
+                                    s.end as isize,
+                                ),
+                            )
+                        },
+                        None => Ok(default.cloned().unwrap_or_else(|| py.None().into_bound(py))),
+                    })
+                }),
+            );
+        }
+        if text.is_exact_instance_of::<PyByteArray>() {
+            let buf = pyo3::buffer::PyBuffer::<u8>::get(text)?;
+            let bytes = buf
+                .as_slice(py)
+                .ok_or_else(|| PyTypeError::new_err("expected contiguous buffer"))?;
+            return PyTuple::new(
+                py,
+                self.record.groups.iter().map(|span| {
+                    Value(match span {
+                        Some(s) => copy_range(py, bytes, s.start, s.end),
+                        None => Ok(default.cloned().unwrap_or_else(|| py.None().into_bound(py))),
+                    })
+                }),
+            );
+        }
         PyTuple::new(
             py,
             (0..self.record.groups.len()).map(|i| Value(self.value(py, i + 1, default))),
@@ -263,6 +320,10 @@ impl Match {
             return Ok(None);
         }
         let entries = &self.re.get().index(py)?.ordered;
+        // If every capture is named, definition order is a dense index.
+        if entries.len() == self.record.groups.len() {
+            return Ok(Some(entries[i as usize - 1].1.clone_ref(py)));
+        }
         Ok(entries
             .binary_search_by_key(&(i as usize), |v| v.0)
             .ok()
@@ -305,6 +366,7 @@ struct Compiled {
     #[pyo3(get)]
     pattern: Py<PyAny>,
     names: pyo3::sync::PyOnceLock<Names>,
+    hash: std::sync::OnceLock<isize>,
 }
 
 #[pymethods]
@@ -314,6 +376,35 @@ impl Compiled {
         visit: pyo3::class::PyVisit<'_>,
     ) -> Result<(), pyo3::class::PyTraverseError> {
         visit.call(&self.pattern)
+    }
+
+    fn __eq__<'py>(
+        &self,
+        py: Python<'py>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let Ok(other) = other.cast::<Compiled>() else {
+            return Ok(py.NotImplemented().into_bound(py));
+        };
+        let other = other.get();
+        if self.flags() != other.flags() {
+            return Ok(pyo3::types::PyBool::new(py, false).to_owned().into_any());
+        }
+        self.pattern
+            .bind(py)
+            .rich_compare(other.pattern.bind(py), pyo3::basic::CompareOp::Eq)
+    }
+
+    fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
+        if let Some(value) = self.hash.get() {
+            return Ok(*value);
+        }
+        let pattern = self.pattern.bind(py);
+        let value = (pattern, self.flags()).into_pyobject(py)?.hash()?;
+        if pattern.is_exact_instance_of::<PyString>() || pattern.is_exact_instance_of::<PyBytes>() {
+            let _ = self.hash.set(value);
+        }
+        Ok(value)
     }
 
     #[getter]
@@ -379,7 +470,11 @@ impl Compiled {
             string
         } else {
             copy = if self.program.is_bytes() && string.is_exact_instance_of::<PyByteArray>() {
-                copy_array(string, 0, usize::MAX)?
+                // SAFETY: CPython takes a snapshot of this exact bytearray.
+                // No borrowed pointer into mutable storage crosses a signal check.
+                unsafe {
+                    Bound::from_owned_ptr_or_err(py, ffi::PyBytes_FromObject(string.as_ptr()))?
+                }
             } else {
                 owner.call_method1("_buffer", (string,))?
             };
@@ -509,6 +604,7 @@ fn compile(
                     program,
                     pattern: source_obj,
                     names: pyo3::sync::PyOnceLock::new(),
+                    hash: std::sync::OnceLock::new(),
                 }),
             ))
         }

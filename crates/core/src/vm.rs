@@ -87,6 +87,35 @@ pub struct MatchRecord {
     pub lastindex: Option<u32>,
 }
 
+type Captures = Vec<Option<Range<usize>>>;
+
+// Cache only spans detached from their last owner. Nothing here holds a
+// Python reference, input data, or a live match.
+thread_local! {
+    static SPARE: std::cell::Cell<Captures> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+impl MatchRecord {
+    /// Release small capture storage when the consumer is done.
+    pub fn recycle_groups(&mut self) {
+        let groups = std::mem::take(&mut self.groups);
+        if groups.capacity() > 0 && groups.capacity() <= 32 {
+            let _ = SPARE.try_with(|slot| slot.set(groups));
+        }
+    }
+}
+
+fn capture_slots(n: usize) -> Result<Captures, MatchError> {
+    if !(1..=32).contains(&n) {
+        return slots(n);
+    }
+    let mut v = SPARE.try_with(|slot| slot.take()).unwrap_or_default();
+    v.clear();
+    v.try_reserve_exact(n).map_err(|_| MatchError::Memory)?;
+    v.resize(n, None);
+    Ok(v)
+}
+
 impl Instruction {
     pub(crate) fn supported(&self) -> bool {
         match &self.op {
@@ -227,11 +256,21 @@ fn consume_run<const COST: usize>(
                 let block = [byte; 32];
                 while limit - at >= 32 {
                     work.tick()?;
-                    if data[at..at + 32] != block {
+                    // Check up to the next interrupt boundary in one batch.
+                    // Charge exactly the same budget on a partial batch.
+                    let blocks = ((work.remaining + 1).div_ceil(COST * 32)).min((limit - at) / 32);
+                    let start = at;
+                    for buf in data[start..start + blocks * 32].chunks_exact(32) {
+                        if buf != block {
+                            break;
+                        }
+                        at += 32;
+                    }
+                    if at - start < blocks * 32 {
+                        work.remaining = work.remaining.saturating_sub((at - start) * COST);
                         break;
                     }
-                    at += 32;
-                    work.remaining = work.remaining.saturating_sub(COST * 32 - 1);
+                    work.remaining = work.remaining.saturating_sub((at - start) * COST - 1);
                 }
             }
         }
@@ -356,7 +395,7 @@ impl State {
             highest: 0,
             touched: vec![],
             dirty: slots(groups)?,
-            spans: slots(groups)?,
+            spans: capture_slots(groups)?,
             lastindex: None,
             #[cfg(test)]
             growth_limit: None,
@@ -379,9 +418,20 @@ impl State {
             v.resize(n, T::default());
             Ok(())
         }
+        if groups == 0 {
+            self.opens.clear();
+            self.dirty.clear();
+            self.spans.clear();
+            return Ok(());
+        }
         zero(&mut self.opens, groups)?;
         zero(&mut self.dirty, groups)?;
-        zero(&mut self.spans, groups)
+        if self.spans.capacity() == 0 && groups <= 32 {
+            self.spans = capture_slots(groups)?;
+            Ok(())
+        } else {
+            zero(&mut self.spans, groups)
+        }
     }
 
     fn heap_size(&self) -> usize {
@@ -742,12 +792,10 @@ impl Program {
         {
             return Err(MatchError::InvalidWindow);
         }
-        if request.mode == MatchMode::Search
-            && request.window.endpos.saturating_sub(request.next) <= 64
-        {
+        if request.mode == MatchMode::Search {
             if let Some(plan) = &self.short {
                 if let Some((data, 1)) = packed(request.subject) {
-                    return self.short_search(plan, data, request, interrupts);
+                    return self.packed_search::<false>(plan, data, request, interrupts);
                 }
             }
         }
@@ -759,7 +807,10 @@ impl Program {
         }
         Vm(self).find(request, interrupts)
     }
-    fn short_search(
+
+    // Keep substring-finder initialization off the common path. The
+    // second specialization handles many misleading first bytes.
+    fn packed_search<const SUBSTRING: bool>(
         &self,
         plan: &crate::compiler::ShortSearch,
         data: &[u8],
@@ -776,14 +827,28 @@ impl Program {
         let Some(last) = end.checked_sub(plan.minimum as usize) else {
             return Ok(None);
         };
+        let finder = SUBSTRING.then(|| memchr::memmem::Finder::new(&plan.literal[..n]));
         while start <= last {
             work.tick()?;
-            let Some(delta) = memchr::memchr(plan.literal[0], &data[start..=last]) else {
-                break;
+            // Each candidate start counts toward the poll budget. Include
+            // the last candidate's entire prefix even across a poll boundary.
+            let stop = last.min(start.saturating_add(work.remaining));
+            let offset = match &finder {
+                Some(f) => f.find(&data[start..stop + n]),
+                None => memchr::memchr(plan.literal[0], &data[start..=stop]),
             };
+            let Some(delta) = offset else {
+                if stop == last {
+                    break;
+                }
+                start = stop + 1;
+                work.remaining = 0;
+                continue;
+            };
+            work.remaining -= delta;
             start += delta;
             let mut at = start + n;
-            if data[start..at] == plan.literal[..n] {
+            if SUBSTRING || data[start..at] == plan.literal[..n] {
                 if let Op::Repeat { min, max, .. } = self.code[n].op {
                     let body = &self.code[n + 1];
                     let Op::Atom(ref atom) = body.op else {
@@ -802,6 +867,20 @@ impl Program {
                     groups: vec![],
                     lastindex: None,
                 }));
+            }
+            // A false first byte can be common (e.g., "B" repeated when
+            // searching for "BUG-"). Hand the remaining candidates to the
+            // substring finder, preserving overlaps and window.pos.
+            if last - start > 64 {
+                return self.packed_search::<true>(
+                    plan,
+                    data,
+                    Request {
+                        next: start + 1,
+                        ..r
+                    },
+                    interrupts,
+                );
             }
             start += 1;
         }
@@ -851,7 +930,7 @@ impl Matcher for Vm<'_> {
         interrupts: &mut dyn InterruptCheck,
     ) -> Result<Option<MatchRecord>, MatchError> {
         let groups = self.0.groups() as usize;
-        if (1..=256).contains(&groups) {
+        if self.0.needs_scratch || (1..=256).contains(&groups) {
             return self.with_scratch(r, interrupts, groups);
         }
         self.run(r, interrupts, &mut State::new(self.0)?)
@@ -873,7 +952,7 @@ impl Vm<'_> {
             remaining: 0,
         };
         let mut at = r.window.pos;
-        let mut groups: Vec<Option<Range<usize>>> = slots(self.0.groups() as usize)?;
+        let mut groups: Vec<Option<Range<usize>>> = capture_slots(self.0.groups() as usize)?;
         let mut lastindex = None;
         let mut pc = 0;
         loop {
@@ -1323,6 +1402,133 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    struct StopOnSecond(usize);
+    impl InterruptCheck for StopOnSecond {
+        fn interrupted(&mut self) -> bool {
+            self.0 += 1;
+            self.0 == 2
+        }
+    }
+
+    fn packed_program(pattern: &[u8]) -> Program {
+        let p = compile(
+            Profile::for_python(3, 15).unwrap(),
+            Source::Bytes(pattern),
+            0,
+        )
+        .result
+        .unwrap();
+        assert!(p.short.is_some());
+        p
+    }
+
+    fn search_request(subject: &dyn Subject) -> Request<'_> {
+        Request {
+            subject,
+            window: SearchWindow {
+                pos: 0,
+                endpos: subject.unit_count(),
+            },
+            next: 0,
+            mode: MatchMode::Search,
+            forbidden_empty: None,
+        }
+    }
+
+    #[test]
+    fn packed_search_keeps_overlaps_and_window_after_a_false_prefix() {
+        for pattern in [b"aba".as_slice(), b"aba[0-9]{2,4}+", b"aba[0-9]+"] {
+            let p = packed_program(pattern);
+            for size in [
+                64,
+                65,
+                66,
+                256,
+                POLL_INTERVAL - 1,
+                POLL_INTERVAL,
+                POLL_INTERVAL + 1,
+            ] {
+                let end = 5 + size;
+                for fill in [b'a', b'x'] {
+                    // Ignore a match before next. Leave a false prefix at
+                    // next, an overlapping hit and another hit past endpos.
+                    let mut text = b"aba12aabab".to_vec();
+                    text.resize(end, fill);
+                    text[end - 7..].copy_from_slice(b"ababa42");
+                    text.extend_from_slice(b"aba123");
+                    let subject = Source::Bytes(&text);
+                    for next in [5, 6, 10] {
+                        for endpos in [end, end - 1, end - 2, 10] {
+                            let r = Request {
+                                window: SearchWindow { pos: 1, endpos },
+                                next,
+                                ..search_request(&subject)
+                            };
+                            assert_eq!(
+                                p.find(r, &mut Never),
+                                Vm(&p).find(r, &mut Never),
+                                "size {size}, {pattern:?}, fill {fill}, next {next}, end {endpos}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packed_search_charges_skipped_bytes_when_polling_a_tail() {
+        let p = packed_program(b"id[0-9]+");
+        let start = POLL_INTERVAL - 130;
+        let mut text = vec![b'x'; POLL_INTERVAL];
+        text[start..start + 2].copy_from_slice(b"id");
+        text[start + 2..].fill(b'5');
+        let subject = Source::Bytes(&text);
+        let r = search_request(&subject);
+        assert_eq!(
+            p.find(r, &mut StopOnSecond(0)),
+            Err(MatchError::Interrupted)
+        );
+        assert_eq!(
+            p.find(r, &mut Never).unwrap().unwrap().span,
+            start..POLL_INTERVAL
+        );
+    }
+
+    #[test]
+    fn packed_search_poll_boundaries() {
+        let p = packed_program(b"aba[0-9]+");
+        for prefix in [b'x', b'a'] {
+            let mut text = vec![b'x'; POLL_INTERVAL * 3];
+            // Initial 'a' forces the substring finder.
+            text[0] = prefix;
+            let miss = Source::Bytes(&text);
+            assert_eq!(
+                p.find(search_request(&miss), &mut StopOnSecond(0)),
+                Err(MatchError::Interrupted)
+            );
+            for i in [
+                POLL_INTERVAL - 2,
+                POLL_INTERVAL - 1,
+                POLL_INTERVAL,
+                POLL_INTERVAL + 1,
+                2 * POLL_INTERVAL + 1,
+            ] {
+                text[i..i + 5].copy_from_slice(b"aba42");
+                let subject = Source::Bytes(&text);
+                let r = search_request(&subject);
+                assert_eq!(p.find(r, &mut Never).unwrap().unwrap().span, i..i + 5);
+                if i > POLL_INTERVAL {
+                    assert_eq!(
+                        p.find(r, &mut StopOnSecond(0)),
+                        Err(MatchError::Interrupted)
+                    );
+                }
+                text[i..i + 5].fill(b'x');
             }
         }
     }

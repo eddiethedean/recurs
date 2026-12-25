@@ -194,6 +194,51 @@ for atom, c in [
             if c == "a":
                 check(p.encode(), s.encode(), [(0, len(s)), (0, n), (1, n)])
 
+# Alternate retained results with short-lived matches across the spare slot limit.
+retained = []
+for n in [1, 2, 32, 33, 3, 1] * 5:
+    pattern = "(a)" * n + "(b)?"
+    text = "a" * n
+    retained.append(
+        (result(re.fullmatch(pattern, text)), recurs.fullmatch(pattern, text))
+    )
+    assert recurs.fullmatch(pattern, text + "b").group(n + 1) == "b"
+for expected, match in retained:
+    compare(expected, result(match), match.re.pattern)
+
+for pattern in [
+    "ab|ac",
+    "(ab|ac)+b",
+    "ab|abc",
+    "a*?b",
+    "a*?a",
+    "[a-b]*?c",
+    "(a*?)b",
+    "(a*?b)(c)?",
+]:
+    for text in ["", "a", "ab", "ac", "abc", "aab", "abacb", "a" * 4097 + "b"]:
+        check(pattern, text, [(0, len(text)), (1, len(text)), (0, len(text) - 1)])
+
+
+class ChangingHash(str):
+    salt = 0
+
+    def __hash__(self):
+        return self.salt
+
+
+source = ChangingHash("abc")
+compiled = recurs.compile(source)
+for source.salt in (3, 7):
+    assert hash(compiled) == hash((source, compiled.flags))
+for source in ("a", b"a"):
+    first = recurs.compile(source)
+    recurs.purge()
+    second = recurs.compile(source)
+    assert first is not second and first == second and hash(first) == hash(second)
+    assert first != recurs.compile(source, recurs.M)
+
+
 # Re-enter the same pattern while the outer search is interrupted.
 pat = recurs.compile(b"^(a|aa)+b")
 called = False
