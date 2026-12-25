@@ -68,7 +68,8 @@ jobs:
 
   compatibility:
     needs: wheels
-    if: ${{ !cancelled() && (needs.wheels.result == 'success' || needs.wheels.result == 'skipped') }}
+    # Only the manylinux x86-64 wheels are needed, so run even if another platform fails.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -82,7 +83,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - uses: actions/download-artifact@v4
-        if: needs.wheels.result == 'success'
+        if: needs.wheels.result != 'skipped'
         with:
           name: release-wheel-manylinux_x86_64
           path: target/wheels

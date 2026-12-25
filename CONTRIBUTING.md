@@ -51,7 +51,7 @@ Pull requests, pushes to `main`, manual compatibility runs and releases build 35
 | --- | --- | --- | --- |
 | Linux (glibc) | ubuntu-24.04 | ubuntu-24.04-arm | glibc 2.28 |
 | Linux (musl) | ubuntu-24.04 | ubuntu-24.04-arm | musl 1.2 |
-| macOS | — | macos-15 | See the deployment target in each filename |
+| macOS | — | macos-15 | macOS 11.0 |
 | Windows | windows-2025 | windows-11-arm | Native 64-bit Python for the target CPU |
 
 [cibuildwheel](cibuildwheel.toml) builds on the target CPU using the available CPython patch versions. Each installed wheel runs the compiler and literal fixtures. Linux builds use the manylinux_2_28 and musllinux_1_2 containers. The full compatibility suite installs the same manylinux x86-64 wheels on the five exact interpreter pins. This includes the Unix signal check.

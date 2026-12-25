@@ -45,7 +45,13 @@ class WheelChecks(unittest.TestCase):
 
     def test_duplicate_mac_target(self):
         (self.dist / "recurs-1.2.3-cp311-cp311-macosx_12_0_arm64.whl").touch()
-        with self.assertRaisesRegex(ValueError, "duplicate"):
+        with self.assertRaisesRegex(ValueError, "macosx_12_0"):
+            check(self.dist, "1.2.3")
+
+    def test_wrong_macos_baseline(self):
+        wheel = self.dist / "recurs-1.2.3-cp314-cp314-macosx_11_0_arm64.whl"
+        wheel.rename(wheel.with_name(wheel.name.replace("11_0", "15_0")))
+        with self.assertRaisesRegex(ValueError, "15_0"):
             check(self.dist, "1.2.3")
 
     def test_wrong_glibc_baseline(self):
