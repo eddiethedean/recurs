@@ -410,7 +410,7 @@ fn vm_empty_guard_and_errors() {
         assert_eq!(got, if start == 1 { Some(2..2) } else { None });
     }
     assert_eq!(
-        ok("x(?=a)").find(r, &mut Polls(0)),
+        ok(r"x\b").find(r, &mut Polls(0)),
         Err(MatchError::Unsupported)
     );
     assert_eq!(
@@ -565,15 +565,7 @@ fn sets_dot_and_categories_use_local_flags() {
         let got = ok(pattern).find(request(&subject, 0, isize::MAX), &mut Polls(0));
         assert_eq!(got.map(|m| m.map(|v| v.span)), expected, "{pattern}");
     }
-    for pattern in [
-        r"a|(?=b)",
-        r"a|(b)\1",
-        r"a|(b)(?(1)c)",
-        r"a|(?>b)",
-        r"a|b++",
-        r"a|(?i:b)",
-        r"a|\b",
-    ] {
+    for pattern in [r"a|(?=\b)", r"a|(b)(?i:\1)", r"a|(?i:b)", r"a|\b"] {
         let p = ok(pattern);
         for s in [&[][..], &[97][..]] {
             assert_eq!(
@@ -623,4 +615,135 @@ fn interrupt_backtracking_and_class_scans() {
         assert_eq!(polls.0, 2);
         assert_eq!(p.find(r, &mut polls), Ok(None));
     }
+}
+
+#[test]
+fn advanced_full_matches_commit_locally_and_restore_outer_captures() {
+    for (pattern, input, groups, lastindex) in [
+        (r"(?=(ab|a))\1", "ab", vec![Some(0..2)], Some(1)),
+        (r"(?=(?=(a)))\1", "a", vec![Some(0..1)], Some(1)),
+        (r"(?!(?=(a))b)(?(1)b|a)", "a", vec![None], None),
+        (r"(?:(?=(a))a)+a", "aa", vec![Some(0..1)], Some(1)),
+        (
+            r"(?P<x>x)(?:(?=(a))b|a)",
+            "xa",
+            vec![Some(0..1), None],
+            Some(1),
+        ),
+        (r"(?:(?!(a))b|a)", "a", vec![None], None),
+        (r"(?<!b)a(?<=a(?=b))b", "ab", vec![], None),
+        (r"(a)a(?<=\1)b", "aab", vec![Some(0..1)], Some(1)),
+        (r"(?P<x>)(?P=x)(?(x)a|b)", "a", vec![Some(0..0)], Some(1)),
+        (r"(a)?(?(1)b|a)", "a", vec![None], None),
+        (r"(?(1)a|b)(c)", "bc", vec![Some(1..2)], Some(1)),
+        (r"((?(1)a|b))+", "ba", vec![Some(1..2)], Some(1)),
+        (r"(?:((?(1)a|b))x)+", "bxbx", vec![Some(2..3)], Some(1)),
+        (
+            r"((?:(a)(?(1)b|a))+?)",
+            "aaab",
+            vec![Some(0..4), Some(2..3)],
+            Some(1),
+        ),
+        (r"(?>(a|ab)c)", "abc", vec![Some(0..2)], Some(1)),
+        (r"(?>(?>(a))b|ac)", "ac", vec![None], None),
+        (r"(?>(aa|a){2})", "aa", vec![Some(1..2)], Some(1)),
+        (r"(?:(a)b)*+a", "aba", vec![Some(0..1)], Some(1)),
+        (r"(?:(a)++b|a+)", "aa", vec![None], None),
+        (r"((a)?){2,}+", "a", vec![Some(1..1), Some(0..1)], Some(1)),
+        (
+            r"(?:(a)|(b)){2}+",
+            "ab",
+            vec![Some(0..1), Some(1..2)],
+            Some(2),
+        ),
+    ] {
+        let points = input.chars().map(u32::from).collect::<Vec<_>>();
+        let bytes = compile(profile(), Source::Bytes(pattern.as_bytes()), 0)
+            .result
+            .unwrap();
+        for (program, subject) in [
+            (ok(pattern), Source::Text(&points)),
+            (bytes, Source::Bytes(input.as_bytes())),
+        ] {
+            let mut r = request(&subject, 0, isize::MAX);
+            r.mode = MatchMode::Full;
+            let m = program.find(r, &mut Polls(0)).unwrap().unwrap();
+            assert_eq!(m.span, 0..input.len(), "{pattern}");
+            assert_eq!(m.groups, groups, "{pattern}");
+            assert_eq!(m.lastindex, lastindex, "{pattern}");
+        }
+    }
+}
+
+#[test]
+fn advanced_mismatches_do_not_reopen_committed_choices() {
+    for (pat, s) in [
+        (r"(?=(a|ab))\1", "ab"),
+        (r"(?<=x)a", "a"),
+        (r"(a)?\1", ""),
+        (r"(a)(?(1)b|c)", "ac"),
+        (r"(?>a|ab)c", "abc"),
+        (r"(aa|a){2}+", "aa"),
+        (r"(?:(a)|b)*+\1", "ab"),
+        (r"a++a", "aa"),
+    ] {
+        let units: Vec<_> = s.chars().map(u32::from).collect();
+        let subject = Source::Text(&units);
+        let mut r = request(&subject, 0, isize::MAX);
+        r.mode = MatchMode::Full;
+        assert_eq!(ok(pat).find(r, &mut Polls(0)), Ok(None), "{pat}");
+    }
+}
+
+#[test]
+fn assertion_windows_and_empty_guard() {
+    let subject = Source::Text(&[0x1f527, 97, 33]);
+    let p = ok("(?<=(?P<left>.))a(?=!)");
+    let r = request(&subject, 1, 3);
+    let m = p.find(r, &mut Polls(0)).unwrap().unwrap();
+    assert_eq!(m.span, 1..2);
+    assert_eq!(m.groups, [Some(0..1)]);
+    assert_eq!(p.find(request(&subject, 1, 2), &mut Polls(0)), Ok(None));
+    let mut r = request(&subject, 1, 2);
+    r.forbidden_empty = Some(1);
+    for pat in ["(?=a)|a", "(?=)a"] {
+        assert_eq!(ok(pat).find(r, &mut Polls(0)).unwrap().unwrap().span, 1..2);
+    }
+    let nested = format!("{}a{}a", "(?=".repeat(96), ")".repeat(96));
+    assert_eq!(
+        ok(&nested).find(r, &mut Polls(0)).unwrap().unwrap().span,
+        1..2
+    );
+    assert_eq!(ok("(?<=a{4294967294})a").find(r, &mut Polls(0)), Ok(None));
+    assert_eq!(
+        ok(r"(?!\w).").find(request(&subject, 0, 3), &mut Polls(0)),
+        Err(MatchError::Unsupported)
+    );
+}
+
+#[test]
+fn interrupts_inside_frames_preserve_program_reuse() {
+    // The first 4096 work units expire inside reference comparison or undo.
+    let long = vec![97; 3600];
+    let input = Source::Text(&long);
+    for pat in [r"(?=(.{1800})\1).|b", r"(?!(a){900}b).|b"] {
+        let p = ok(pat);
+        let r = request(&input, 0, isize::MAX);
+        let mut polls = Polls(0);
+        assert_eq!(p.find(r, &mut polls), Err(MatchError::Interrupted));
+        assert_eq!(p.find(r, &mut polls).unwrap().unwrap().span, 0..1);
+    }
+    let units = vec![97; 48];
+    let subject = Source::Text(&units);
+    let p = ok("(?!(a|aa)+b)a+|x");
+    let r = request(&subject, 0, isize::MAX);
+    let mut polls = Polls(0);
+    assert_eq!(p.find(r, &mut polls), Err(MatchError::Interrupted));
+    assert_eq!(
+        p.find(request(&subject, 0, 2), &mut polls)
+            .unwrap()
+            .unwrap()
+            .span,
+        0..2
+    );
 }

@@ -95,6 +95,28 @@ class AdvancedChecks(unittest.TestCase):
         self.check_full(r"(?(1)a|b)(c)", "bc", ((1, 2),), 1)
         self.check_full(r"((?(1)a|b))+", "ba", ((1, 2),), 1)
 
+    def test_match_repr(self):
+        for source, subject, expected in [
+            (r"(.+)\1", "🔧" + "a" * 60, "a" * 60),
+            (rb"(.+)\1", bytearray(b"!\xff\xff"), b"\xff\xff"),
+        ]:
+            m = re.search(source, subject)
+            self.assertEqual(
+                repr(m),
+                f"<{re.__name__}.Match object; span={(1, len(subject))}, "
+                f"match={repr(expected)[:50]}>",
+            )
+
+    def test_open_group_conditions(self):
+        # Reopening after a gap puts the start beyond the previous end.
+        self.check_full(r"(?:((?(1)a|b))x)+", "bxbx", ((2, 3),), 1)
+        self.check_full(r"(?:((?(1)a|b))x)+", "bxax")
+        # A failed lazy exit leaves the enclosing close visible when a
+        # higher-numbered group already participated in the repeat.
+        self.check_full(r"((?:(a)(?(1)b|a))+?)", "aaab", ((0, 4), (2, 3)), 1)
+        self.check_full(r"((?:(a)(?(1)b|a))+?)", "aaaa")
+        self.check_full(r"((?:a(?(1)b|a))+?)", "aaaa", ((0, 4),), 1)
+
     def test_atomic_groups(self):
         self.check_full(r"(?:a|ab)c", "abc", ())
         self.check_full(r"(?>a|ab)c", "abc")

@@ -173,15 +173,19 @@ class CaptureChecks(unittest.TestCase):
             self.assertEqual(m.regs, ((0, count), (count - 1, count)))
 
     def test_execution_boundary(self):
-        # All patterns compile. The preview must check even the unused branch.
         for source in (
-            rb"a|(?L:\w)",
-            rb"a|(?L:[\w])",
             r"a|(?=b)",
             r"a|(b)\1",
             r"a|(b)(?(1)c)",
             r"a|(?>b)",
             r"a|b++",
+        ):
+            self.assertEqual(re.search(source, "a").span(), (0, 1))
+            self.assertIsNone(re.search(source, ""))
+        # All patterns compile. The preview must check even the unused branch.
+        for source in (
+            rb"a|(?L:\w)",
+            rb"a|(?L:[\w])",
             r"a|(?i:b)",
             r"a|\b",
         ):

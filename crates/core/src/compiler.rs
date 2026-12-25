@@ -56,7 +56,6 @@ pub(crate) struct Instruction {
     pub(crate) flags: u32,
 }
 #[derive(Debug)]
-#[allow(dead_code)]
 pub(crate) enum Op {
     Atom(Atom),
     Split(usize),

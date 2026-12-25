@@ -666,6 +666,8 @@ Extend `Instruction::supported` in the [VM](crates/core/src/vm.rs) to cover thes
 4. **Atomic groups.** At `EnterAtomic`, save the choice boundary. Permit retries inside the group until `LeaveAtomic`, then commit the consumed interval and captures. A later mismatch may still retry an enclosing branch or repeat. Restore entry state when the group exhausts its choices.
 5. **Possessive repeats.** Try each body greedily, allowing retries within the current attempt. At `Next`, commit that iteration even if the minimum has yet to be reached. On a failed attempt, undo its partial consumption and writes. Exit if the minimum is satisfied, otherwise fail the repeat. Respect the maximum and the [0.4 empty-iteration guard](#phase-04-branches-repeats-and-captures). Keep the last completed captures when a final attempt fails.
 
+**Conditions on open groups.** A repeated group can test itself. Its previous closing offset must reach the new opening offset. In `(?:((?(1)a|b))x)+`, the intervening `x` makes the condition false again. A failed lazy exit can leave an enclosing close visible to a condition when a higher-numbered capture already participated. Track that visibility separately from completed spans and `lastindex`. The [advanced fixture](tests/cpython/advanced_checks.py) checks both cases.
+
 **CPython 3.11 exception.** Use the corrected possessive capture behavior on every profile. CPython 3.11 lacks the [gh-101955](https://github.com/python/cpython/issues/101955) fix. When a later possessive iteration skips a group captured earlier, 3.11.14 can report a wrong span, accept a wrong match or raise `SystemError`. For example, `((x)|y|z)*+` on `xyz` raises there and returns the groups `('z', 'x')` on the other pins. This is a deliberate exception to [host-defined behavior](#proposed-support-matrix). The 3.11 suite has no upstream test for it, so the fixture records the 3.11 host results separately and requires the corrected results from the wheel.
 
 #### Acceptance cases
@@ -689,9 +691,9 @@ Exercise nested frames up to the parser limit without native recursion. Check th
 
 #### Release checks
 
-During planning, [CI](.github/workflows/ci.yml) verifies the fixture against the five hosts. When the VM supports these operations, move the check into the [suite runner](tests/cpython/run_suite.py) for both host and wheel and add it to the [platform wheel checks](cibuildwheel.toml). Replace the obsolete rejections in the [literal](tests/cpython/literal_checks.py) and [capture](tests/cpython/capture_checks.py) fixtures with positive checks. Retain rejection coverage for later features.
+[CI](.github/workflows/ci.yml) runs the advanced fixture against both host and wheel on every pin through the [suite runner](tests/cpython/run_suite.py). The [platform wheel checks](cibuildwheel.toml) run it on each installed wheel. The [literal](tests/cpython/literal_checks.py) and [capture](tests/cpython/capture_checks.py) fixtures check that an unused branch containing new syntax can execute while later features still raise `UnsupportedFeature`.
 
-At release, extend the [reporter](tests/cpython/report.py) and [harness tests](tests/cpython/test_harness.py) to require every [0.5 target](tests/cpython/coverage.toml) present in the reviewed inventory, alongside all earlier requirements. Reject missing, skipped, unsupported or failing required IDs.
+The [reporter](tests/cpython/report.py) and [harness tests](tests/cpython/test_harness.py) require every [0.5 target](tests/cpython/coverage.toml) present in the reviewed inventory, alongside all earlier requirements. Reject missing, skipped, unsupported or failing required IDs.
 
 | CPython | Through 0.4 | Assigned to 0.5 | Required through 0.5 |
 | --- | ---: | ---: | ---: |

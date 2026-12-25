@@ -27,10 +27,10 @@ class Checks(unittest.TestCase):
                 key: {"status": "pass"}
                 for key in inventory
                 if TARGETS.get(key.removeprefix("test.test_re."))
-                in ("0.2", "0.3", "0.4")
+                in ("0.2", "0.3", "0.4", "0.5")
             }
             minor = int(version.split(".")[1])
-            self.assertEqual(len(required), 9 + 31 + (minor >= 12) + (minor >= 15))
+            self.assertEqual(len(required), 59 if minor == 11 else 62 + (minor >= 15))
             self.assertFalse(milestone_errors(required, inventory))
             for key in required:
                 for status in ("unsupported", "fail", "skip", "missing"):

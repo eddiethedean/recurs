@@ -54,7 +54,12 @@ def run(out=None, *, package=PYTHON_PACKAGE):
 if __name__ == "__main__":
     # Only the candidate must satisfy the matching and compiler contracts.
     with tempfile.TemporaryDirectory() as cwd:
-        for fixture in ("compile_checks.py", "literal_checks.py", "capture_checks.py"):
+        for fixture in (
+            "compile_checks.py",
+            "literal_checks.py",
+            "capture_checks.py",
+            "advanced_checks.py",
+        ):
             for mode in ("host", "wheel"):
                 subprocess.run(
                     [sys.executable, "-I", HERE / fixture, mode],

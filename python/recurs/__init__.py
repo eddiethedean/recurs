@@ -13,7 +13,7 @@ UnsupportedFeature = _native.UnsupportedFeature
 
 
 def _pending(*args, **kwargs):
-    raise UnsupportedFeature("operation unavailable in recurs 0.4")
+    raise UnsupportedFeature("operation unavailable in recurs 0.5")
 
 
 def _bound(value):
@@ -139,6 +139,9 @@ class Match:
     string = property(lambda self: self._string)
     pos = property(lambda self: self._pos)
     endpos = property(lambda self: self._endpos)
+
+    def __repr__(self):
+        return f"<recurs.Match object; span={self.span()}, match={repr(self[0])[:50]}>"
 
     def __copy__(self):
         return self

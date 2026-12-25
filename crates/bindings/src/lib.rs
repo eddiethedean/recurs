@@ -122,7 +122,7 @@ impl Compiled {
             Err(MatchError::Memory) => Err(PyMemoryError::new_err("cannot grow regex VM state")),
             Err(MatchError::Interrupted) => Err(signals.pending.expect("signal exception")),
             Err(MatchError::Unsupported) => Err(UnsupportedFeature::new_err(
-                "pattern requires execution features beyond recurs 0.4",
+                "pattern requires execution features beyond recurs 0.5",
             )),
             Err(MatchError::WrongKind) => Err(PyTypeError::new_err("subject type mismatch")),
             Err(MatchError::InvalidWindow) => Err(PyValueError::new_err("invalid window")),

@@ -73,7 +73,7 @@ pub struct MatchRecord {
 impl Instruction {
     pub(crate) fn supported(&self) -> bool {
         match &self.op {
-            Op::Atom(Atom::Literal(_)) => self.flags & I == 0,
+            Op::Atom(Atom::Literal(_) | Atom::Ref(_)) => self.flags & I == 0,
             Op::Atom(Atom::Set(_, items)) => {
                 self.flags & I == 0
                     && (self.flags & L == 0
@@ -87,10 +87,12 @@ impl Instruction {
             | Op::Jump(_)
             | Op::Open(_)
             | Op::Close(_)
-            | Op::Repeat {
-                mode: Mode::Greedy | Mode::Lazy,
-                ..
-            }
+            | Op::Test(..)
+            | Op::Assert { .. }
+            | Op::EndAssert
+            | Op::EnterAtomic
+            | Op::LeaveAtomic
+            | Op::Repeat { .. }
             | Op::Next(_)
             | Op::Accept => true,
             _ => false,
@@ -191,19 +193,38 @@ struct Choice {
     pc: usize,
     at: usize,
     checkpoint: usize,
+    lazy_high: u32,
+}
+
+// A frame bounds the choices of one assertion, atomic group or possessive
+// iteration. Only a negative assertion or an optional iteration can turn
+// exhaustion of its choices into success.
+struct Frame {
+    depth: usize,
+    checkpoint: usize,
+    at: usize,
+    on_failure: Option<usize>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Opening {
+    start: usize,
+    retried_close: bool,
 }
 
 enum Undo {
-    Open(usize, usize),
+    Open(usize, Opening, u32),
     Close(usize, Option<Range<usize>>, Option<u32>),
     Repeat(usize, Counter),
 }
 
 struct State {
     choices: Vec<Choice>,
+    frames: Vec<Frame>,
     log: Vec<Undo>,
     repeats: Vec<Counter>,
-    opens: Vec<usize>,
+    opens: Vec<Opening>,
+    highest: u32,
     spans: Vec<Option<Range<usize>>>,
     lastindex: Option<u32>,
     #[cfg(test)]
@@ -223,9 +244,11 @@ impl State {
         let groups = p.groups() as usize;
         Ok(Self {
             choices: vec![],
+            frames: vec![],
             log: vec![],
             repeats: slots(p.counter_slots())?,
             opens: slots(groups)?,
+            highest: 0,
             spans: slots(groups)?,
             lastindex: None,
             #[cfg(test)]
@@ -233,9 +256,9 @@ impl State {
         })
     }
 
-    fn save(&mut self, pc: usize, at: usize) -> Result<(), MatchError> {
+    fn save(&mut self, pc: usize, at: usize, lazy: bool) -> Result<(), MatchError> {
         #[cfg(test)]
-        if self.growth_limit == Some(self.choices.len()) {
+        if self.growth_limit == Some(self.choices.len() + self.frames.len()) {
             return Err(MatchError::Memory);
         }
         self.choices
@@ -245,12 +268,38 @@ impl State {
             pc,
             at,
             checkpoint: self.log.len(),
+            lazy_high: if lazy { self.highest } else { 0 },
         });
         Ok(())
     }
 
+    fn enter(&mut self, at: usize, on_failure: Option<usize>) -> Result<(), MatchError> {
+        #[cfg(test)]
+        if self.growth_limit == Some(self.choices.len() + self.frames.len()) {
+            return Err(MatchError::Memory);
+        }
+        self.frames.try_reserve(1).map_err(|_| MatchError::Memory)?;
+        self.frames.push(Frame {
+            depth: self.choices.len(),
+            checkpoint: self.log.len(),
+            at,
+            on_failure,
+        });
+        Ok(())
+    }
+
+    fn commit(&mut self) -> Frame {
+        let frame = self.frames.pop().unwrap();
+        self.choices.truncate(frame.depth);
+        // Outer choices and frames can still undo the committed captures.
+        if self.choices.is_empty() && self.frames.is_empty() {
+            self.log.clear();
+        }
+        frame
+    }
+
     fn record(&mut self, undo: Undo) -> Result<(), MatchError> {
-        if !self.choices.is_empty() {
+        if !self.choices.is_empty() || !self.frames.is_empty() {
             self.log.try_reserve(1).map_err(|_| MatchError::Memory)?;
             self.log.push(undo);
         }
@@ -277,21 +326,32 @@ impl State {
         };
         let old = self.repeats[slot];
         let count = if completed {
+            if mode == Mode::Possessive {
+                self.commit();
+            }
             old.count.checked_add(1).ok_or(MatchError::Memory)?
         } else {
             0
         };
 
-        // Only an optional empty iteration can block the next one. Choices
-        // inside that body are still available if the suffix later fails.
+        // Only an optional empty iteration can block the next one.
+        // Greedy and lazy bodies keep their alternatives for later retries.
         if max.is_some_and(|limit| count >= limit as usize)
             || (count > min as usize && old.start == at)
         {
             return Ok(end);
         }
-        self.record(Undo::Repeat(slot, old))?;
+        // Each repeat has a unique slot, initialized on entry. Only a choice
+        // inside this frame can resume the counter after a later write.
+        if self.choices.len() > self.frames.last().map_or(0, |f| f.depth) {
+            self.record(Undo::Repeat(slot, old))?;
+        }
         self.repeats[slot] = Counter { count, start: at };
         let body = entry + 1;
+        if mode == Mode::Possessive {
+            self.enter(at, (count >= min as usize).then_some(end))?;
+            return Ok(body);
+        }
         if count < min as usize {
             return Ok(body);
         }
@@ -300,35 +360,113 @@ impl State {
         } else {
             (body, end)
         };
-        self.save(fallback, at)?;
+        self.save(fallback, at, mode == Mode::Lazy)?;
         Ok(first)
     }
 
-    fn retry(&mut self, work: &mut Work<'_>) -> Result<Option<Choice>, MatchError> {
-        let Some(choice) = self.choices.pop() else {
-            // Every Open and fresh Repeat initializes its own slot. Only closed
-            // groups could otherwise leak into the next search candidate.
-            if self.lastindex.take().is_some() {
-                for span in &mut self.spans {
-                    work.tick()?;
-                    *span = None;
-                }
+    fn retry(&mut self, work: &mut Work<'_>) -> Result<Option<(usize, usize)>, MatchError> {
+        while self
+            .frames
+            .last()
+            .is_some_and(|f| f.depth == self.choices.len())
+        {
+            work.tick()?;
+            let frame = self.frames.pop().unwrap();
+            self.restore(frame.checkpoint, 0, work)?;
+            if let Some(pc) = frame.on_failure {
+                return Ok(Some((pc, frame.at)));
             }
+        }
+        let Some(choice) = self.choices.pop() else {
+            // No earlier checkpoint remains. Start the next candidate clean.
+            for i in 0..self.highest as usize {
+                work.tick()?;
+                self.spans[i] = None;
+                self.opens[i] = Opening::default();
+            }
+            self.highest = 0;
+            self.lastindex = None;
             return Ok(None);
         };
         work.tick()?;
-        while self.log.len() > choice.checkpoint {
+        self.restore(choice.checkpoint, choice.lazy_high, work)?;
+        Ok(Some((choice.pc, choice.at)))
+    }
+
+    fn restore(
+        &mut self,
+        checkpoint: usize,
+        lazy_high: u32,
+        work: &mut Work<'_>,
+    ) -> Result<(), MatchError> {
+        let mut retried = Vec::new();
+        while self.log.len() > checkpoint {
             work.tick()?;
             match self.log.pop().unwrap() {
-                Undo::Open(i, old) => self.opens[i] = old,
+                Undo::Open(i, old, highest) => {
+                    self.opens[i] = old;
+                    self.highest = highest;
+                }
                 Undo::Close(i, old, last) => {
+                    // CPython's lazy repeat restores its mark limit after a
+                    // failed suffix. A closing mark below that limit remains
+                    // visible to a condition inside the still-open group.
+                    if i + 1 < lazy_high as usize && !self.opens[i].retried_close {
+                        retried.try_reserve(1).map_err(|_| MatchError::Memory)?;
+                        retried.push(i);
+                        self.opens[i].retried_close = true;
+                    }
                     self.spans[i] = old;
                     self.lastindex = last;
                 }
                 Undo::Repeat(slot, old) => self.repeats[slot] = old,
             }
         }
-        Ok(Some(choice))
+        // An Open undone above already discarded its own closing mark.
+        // Let enclosing choices undo the remaining marks independently.
+        for i in retried {
+            work.tick()?;
+            if self.opens[i].retried_close {
+                let mut old = self.opens[i];
+                old.retried_close = false;
+                self.record(Undo::Open(i, old, self.highest))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn participates(&self, group: u32) -> bool {
+        let i = group as usize - 1;
+        let opening = self.opens[i];
+        // A conditional can refer to an enclosing group. If it reopened
+        // after a gap, the previous iteration's end precedes its new start.
+        opening.retried_close
+            || self.spans[i]
+                .as_ref()
+                .is_some_and(|span| span.end >= opening.start)
+    }
+
+    fn reference(
+        &self,
+        group: u32,
+        r: Request<'_>,
+        at: &mut usize,
+        work: &mut Work<'_>,
+    ) -> Result<bool, MatchError> {
+        let Some(span) = &self.spans[group as usize - 1] else {
+            return Ok(false);
+        };
+        if span.len() > r.window.endpos.saturating_sub(*at) {
+            return Ok(false);
+        }
+        for (offset, i) in span.clone().enumerate() {
+            work.tick()?;
+            if r.subject.unit(i) != r.subject.unit(*at + offset) {
+                return Ok(false);
+            }
+        }
+        *at += span.len();
+        Ok(true)
     }
 }
 
@@ -444,6 +582,7 @@ impl Vm<'_> {
                 let mut next = pc + 1;
                 let matched = match ins.op {
                     Op::Atom(Atom::Anchor(kind)) => anchor(kind, ins.flags, r, at),
+                    Op::Atom(Atom::Ref(g)) => state.reference(g, r, &mut at, &mut work)?,
                     Op::Atom(ref atom) => {
                         let hit = at < r.window.endpos
                             && consumes(atom, ins.flags, r.subject.unit(at), &mut work)?;
@@ -453,7 +592,7 @@ impl Vm<'_> {
                         hit
                     }
                     Op::Split(target) => {
-                        state.save(target, at)?;
+                        state.save(target, at, false)?;
                         true
                     }
                     Op::Jump(target) => {
@@ -462,15 +601,54 @@ impl Vm<'_> {
                     }
                     Op::Open(g) => {
                         let i = g as usize - 1;
-                        state.record(Undo::Open(i, state.opens[i]))?;
-                        state.opens[i] = at;
+                        state.record(Undo::Open(i, state.opens[i], state.highest))?;
+                        state.highest = state.highest.max(g);
+                        state.opens[i] = Opening {
+                            start: at,
+                            retried_close: false,
+                        };
                         true
                     }
                     Op::Close(g) => {
                         let i = g as usize - 1;
                         state.record(Undo::Close(i, state.spans[i].clone(), state.lastindex))?;
-                        state.spans[i] = Some(state.opens[i]..at);
+                        state.spans[i] = Some(state.opens[i].start..at);
                         state.lastindex = Some(g);
+                        true
+                    }
+                    Op::Test(g, no) => {
+                        if !state.participates(g) {
+                            next = no;
+                        }
+                        true
+                    }
+                    Op::Assert {
+                        negative,
+                        behind,
+                        end,
+                    } => {
+                        if let Some(inner) = at.checked_sub(behind.unwrap_or(0) as usize) {
+                            state.enter(at, negative.then_some(end))?;
+                            at = inner;
+                            true
+                        } else {
+                            next = end;
+                            negative
+                        }
+                    }
+                    Op::EndAssert => {
+                        let frame = state.commit();
+                        at = frame.at;
+                        // A negative assertion now fails. Normal retry restores
+                        // its captures along with the rest of the failed path.
+                        frame.on_failure.is_none()
+                    }
+                    Op::EnterAtomic => {
+                        state.enter(at, None)?;
+                        true
+                    }
+                    Op::LeaveAtomic => {
+                        state.commit();
                         true
                     }
                     Op::Repeat {
@@ -496,13 +674,11 @@ impl Vm<'_> {
                         }
                         false
                     }
-                    _ => return Err(MatchError::Unsupported),
                 };
                 if matched {
                     pc = next;
-                } else if let Some(choice) = state.retry(&mut work)? {
-                    pc = choice.pc;
-                    at = choice.at;
+                } else if let Some(resume) = state.retry(&mut work)? {
+                    (pc, at) = resume;
                 } else {
                     break;
                 }
@@ -607,5 +783,21 @@ mod tests {
             program.find(r, &mut Never).unwrap().unwrap().groups,
             [Some(3..4)]
         );
+
+        // Fail the inner frame allocation with an outer choice still pending.
+        let nested = compile(
+            Profile::for_python(3, 14).unwrap(),
+            Source::Bytes(b"(?=(?>a))aa|a"),
+            0,
+        )
+        .result
+        .unwrap();
+        let mut state = State::new(&nested).unwrap();
+        state.growth_limit = Some(2);
+        assert_eq!(
+            Vm(&nested).run(r, &mut Never, state),
+            Err(MatchError::Memory)
+        );
+        assert_eq!(nested.find(r, &mut Never).unwrap().unwrap().span, 0..2);
     }
 }
