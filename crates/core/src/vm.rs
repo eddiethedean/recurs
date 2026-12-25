@@ -270,6 +270,7 @@ impl State {
             max,
             mode,
             end,
+            ..
         } = code[entry].op
         else {
             unreachable!()
@@ -472,6 +473,9 @@ impl Vm<'_> {
                         state.lastindex = Some(g);
                         true
                     }
+                    Op::Repeat {
+                        single_unit: true, ..
+                    } if at > r.window.endpos => false,
                     Op::Repeat { .. } => {
                         next = state.repeat(code, pc, at, false)?;
                         true

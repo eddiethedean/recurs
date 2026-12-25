@@ -77,6 +77,25 @@ class CaptureChecks(unittest.TestCase):
             self.assertIsNone(p.fullmatch(subject, 1, 4))
         self.assertEqual(re.fullmatch("a.*?b", "abb").span(), (0, 3))
 
+    def test_reversed_repeat_window(self):
+        # A single-unit repeat checks the remaining width even with minimum zero.
+        for source, expected in [
+            ("a*", None),
+            (".*?", None),
+            ("[ab]?", None),
+            ("(?:a|b)*", None),
+            ("(a)*", ((2, 2), (-1, -1))),
+            ("(?:ab)*", ((2, 2),)),
+            ("a*|()", ((2, 2), (2, 2))),
+        ]:
+            for pattern, subject in [(source, "ab"), (source.encode(), b"ab")]:
+                with self.subTest(pattern=pattern):
+                    p = re.compile(pattern)
+                    m = p.match(subject, 2, 1)
+                    self.assertEqual(m and m.regs, expected)
+                    self.assertIsNone(p.search(subject, 2, 1))
+                    self.assertIsNone(p.fullmatch(subject, 2, 1))
+
     def test_capture_rollback(self):
         # Failure at a suffix, at Accept, and at an earlier search candidate.
         for m, span in (
