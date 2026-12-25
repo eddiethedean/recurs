@@ -108,6 +108,16 @@ class AdvancedChecks(unittest.TestCase):
             )
 
     def test_open_group_conditions(self):
+        # Greedy single-unit and branch retries can expose an earlier close.
+        self.check_full(r"((a?)(?(1)b|a))a", "aa")
+        self.check_full(r"((a?)(?(1)b|a))a", "aaa", ((0, 2), (0, 1)), 1)
+        self.check_full(r"((a|a(?(1)a|b)))", "aa", ((0, 2), (0, 2)), 1)
+        self.check_full(r"((a|a(?(1)a|b)))", "ab")
+        self.check_full(r"((a?|a(?(1)a|b)))", "aa", ((0, 2), (0, 2)), 1)
+        self.check_full(r"((a?|a(?(1)a|b)))", "ab")
+        # A surrounding general repeat restores the marks themselves.
+        self.check_full(r"((a|a(?(1)a|b))){1}", "ab", ((0, 2), (0, 2)), 1)
+        self.check_full(r"(?:((a?)(?(1)b|a))a){1}", "aa", ((0, 1), (0, 0)), 1)
         # Reopening after a gap puts the start beyond the previous end.
         self.check_full(r"(?:((?(1)a|b))x)+", "bxbx", ((2, 3),), 1)
         self.check_full(r"(?:((?(1)a|b))x)+", "bxax")
@@ -130,6 +140,8 @@ class AdvancedChecks(unittest.TestCase):
             self.check_full("a" + quantifier + "a", text, ())
             self.check_full("a" + quantifier + "+a", text)
             self.check_full("a" + quantifier + "+b", text + "b", ())
+        # A failed branch must undo every committed iteration.
+        self.check_full(r"(?:(a)++b|a+)", "a" * 512, ((-1, -1),))
         # A completed possessive iteration commits even below the minimum.
         self.check_full(r"(aa|a){2}+", "aa")
         self.check_full(r"(?>(aa|a){2})", "aa", ((1, 2),), 1)
@@ -151,6 +163,7 @@ class AdvancedChecks(unittest.TestCase):
             self.check_full(r"(?:(a)|b)*+\1", "ab", ((1, 1),), 1)
         else:
             self.check_full(r"(?:(a)|b)*+\1", "ab")
+            self.check_full(r"(?:(a)|(b))++", "a" + "b" * 512, ((0, 1), (512, 513)), 2)
 
     def test_execution_boundary(self):
         for source, text, matches in [

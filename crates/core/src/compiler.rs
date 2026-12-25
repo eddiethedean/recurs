@@ -52,6 +52,7 @@ impl Program {
 #[derive(Debug)]
 pub(crate) struct Instruction {
     pub(crate) op: Op,
+    pub(crate) keep_close: bool,
     span: Range<usize>,
     pub(crate) flags: u32,
 }
@@ -147,6 +148,7 @@ impl Program {
         let i = self.code.len();
         self.code.push(Instruction {
             op,
+            keep_close: false,
             span: n.span.clone(),
             flags: n.flags,
         });
@@ -163,25 +165,26 @@ impl Program {
             _ => unreachable!(),
         }
     }
-    fn lower(&mut self, n: &Node) {
+    fn lower(&mut self, n: &Node, in_repeat: bool) {
         match &n.kind {
             Kind::Atom(a) => {
                 self.push(n, Op::Atom(a.clone()));
             }
             Kind::Seq(nodes) => {
                 for sub in nodes {
-                    self.lower(sub)
+                    self.lower(sub, in_repeat)
                 }
             }
             Kind::Alt(nodes) => {
                 let mut exits = vec![];
                 for sub in &nodes[..nodes.len() - 1] {
                     let split = self.push(n, Op::Split(0));
-                    self.lower(sub);
+                    self.code[split].keep_close = !in_repeat;
+                    self.lower(sub, in_repeat);
                     exits.push(self.push(n, Op::Jump(0)));
                     self.patch(split);
                 }
-                self.lower(nodes.last().unwrap());
+                self.lower(nodes.last().unwrap(), in_repeat);
                 for i in exits {
                     self.patch(i);
                 }
@@ -190,22 +193,22 @@ impl Program {
                 if let Some(g) = id {
                     self.push(n, Op::Open(*g));
                 }
-                self.lower(body);
+                self.lower(body, in_repeat);
                 if let Some(g) = id {
                     self.push(n, Op::Close(*g));
                 }
             }
             Kind::Atomic(body) => {
                 self.push(n, Op::EnterAtomic);
-                self.lower(body);
+                self.lower(body, in_repeat);
                 self.push(n, Op::LeaveAtomic);
             }
             Kind::Conditional(g, yes, no) => {
                 let test = self.push(n, Op::Test(*g, 0));
-                self.lower(yes);
+                self.lower(yes, in_repeat);
                 let exit = self.push(n, Op::Jump(0));
                 self.patch(test);
-                self.lower(no);
+                self.lower(no, in_repeat);
                 self.patch(exit);
             }
             Kind::Assert {
@@ -222,7 +225,7 @@ impl Program {
                         end: 0,
                     },
                 );
-                self.lower(body);
+                self.lower(body, in_repeat);
                 self.push(n, Op::EndAssert);
                 self.patch(entry);
             }
@@ -232,12 +235,13 @@ impl Program {
                 mode,
                 body,
             } => {
+                let single_unit = single_unit_repeat(body);
                 let slot = self.counters;
                 self.counters += 1;
                 let entry = self.push(
                     n,
                     Op::Repeat {
-                        single_unit: single_unit_repeat(body),
+                        single_unit,
                         slot,
                         min: *min,
                         max: *max,
@@ -245,7 +249,13 @@ impl Program {
                         end: 0,
                     },
                 );
-                self.lower(body);
+                // Outside a general repeat CPython restores only the mark
+                // limit on branch, single-unit and lazy suffix retries.
+                self.code[entry].keep_close = !in_repeat && (single_unit || *mode == Mode::Lazy);
+                self.lower(
+                    body,
+                    in_repeat || (!single_unit && *mode != Mode::Possessive),
+                );
                 self.push(n, Op::Next(entry));
                 self.patch(entry);
             }
@@ -264,7 +274,7 @@ pub(crate) fn emit(tree: Tree, facts: Facts) -> Program {
         executable: false,
         counters: 0,
     };
-    p.lower(&tree.root);
+    p.lower(&tree.root, false);
     p.push(&tree.root, Op::Accept);
     p.executable = p.code.iter().all(Instruction::supported);
     debug_assert!(p.valid());

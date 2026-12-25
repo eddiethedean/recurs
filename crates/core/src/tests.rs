@@ -618,6 +618,18 @@ fn interrupt_backtracking_and_class_scans() {
 }
 
 #[test]
+fn failed_candidates_only_reset_touched_groups() {
+    let p = ok(&format!("(?:{}){{0}}(b)", "()".repeat(5000)));
+    let mut polls = Polls(0);
+    let subject = Source::Text(&[97; 128]);
+    assert_eq!(
+        p.find(request(&subject, 0, isize::MAX), &mut polls),
+        Ok(None)
+    );
+    assert_eq!(polls.0, 1);
+}
+
+#[test]
 fn advanced_full_matches_commit_locally_and_restore_outer_captures() {
     for (pattern, input, groups, lastindex) in [
         (r"(?=(ab|a))\1", "ab", vec![Some(0..2)], Some(1)),
@@ -636,6 +648,18 @@ fn advanced_full_matches_commit_locally_and_restore_outer_captures() {
         (r"(?P<x>)(?P=x)(?(x)a|b)", "a", vec![Some(0..0)], Some(1)),
         (r"(a)?(?(1)b|a)", "a", vec![None], None),
         (r"(?(1)a|b)(c)", "bc", vec![Some(1..2)], Some(1)),
+        (
+            r"((a|a(?(1)a|b)))",
+            "aa",
+            vec![Some(0..2), Some(0..2)],
+            Some(1),
+        ),
+        (
+            r"((a|a(?(1)a|b))){1}",
+            "ab",
+            vec![Some(0..2), Some(0..2)],
+            Some(1),
+        ),
         (r"((?(1)a|b))+", "ba", vec![Some(1..2)], Some(1)),
         (r"(?:((?(1)a|b))x)+", "bxbx", vec![Some(2..3)], Some(1)),
         (
@@ -682,6 +706,8 @@ fn advanced_mismatches_do_not_reopen_committed_choices() {
         (r"(?<=x)a", "a"),
         (r"(a)?\1", ""),
         (r"(a)(?(1)b|c)", "ac"),
+        (r"((a?)(?(1)b|a))a", "aa"),
+        (r"((a|a(?(1)a|b)))", "ab"),
         (r"(?>a|ab)c", "abc"),
         (r"(aa|a){2}+", "aa"),
         (r"(?:(a)|b)*+\1", "ab"),

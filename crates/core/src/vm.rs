@@ -193,7 +193,7 @@ struct Choice {
     pc: usize,
     at: usize,
     checkpoint: usize,
-    lazy_high: u32,
+    mark_limit: u32,
 }
 
 // A frame bounds the choices of one assertion, atomic group or possessive
@@ -204,6 +204,22 @@ struct Frame {
     checkpoint: usize,
     at: usize,
     on_failure: Option<usize>,
+    history: History,
+}
+
+// No choice survives a possessive iteration. Bound the retained history
+// by periodically folding writes back to the repeat's entry checkpoint.
+#[derive(Default)]
+struct History {
+    base: usize,
+    threshold: usize,
+}
+
+#[derive(Default, Clone)]
+struct Dirty {
+    touched: bool,
+    saved_open: bool,
+    saved_close: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -216,6 +232,7 @@ enum Undo {
     Open(usize, Opening, u32),
     Close(usize, Option<Range<usize>>, Option<u32>),
     Repeat(usize, Counter),
+    Retried(usize),
 }
 
 struct State {
@@ -225,10 +242,14 @@ struct State {
     repeats: Vec<Counter>,
     opens: Vec<Opening>,
     highest: u32,
+    touched: Vec<usize>,
+    dirty: Vec<Dirty>,
     spans: Vec<Option<Range<usize>>>,
     lastindex: Option<u32>,
     #[cfg(test)]
     growth_limit: Option<usize>,
+    #[cfg(test)]
+    log_limit: Option<usize>,
 }
 
 fn slots<T: Default + Clone>(len: usize) -> Result<Vec<T>, MatchError> {
@@ -249,14 +270,18 @@ impl State {
             repeats: slots(p.counter_slots())?,
             opens: slots(groups)?,
             highest: 0,
+            touched: vec![],
+            dirty: slots(groups)?,
             spans: slots(groups)?,
             lastindex: None,
             #[cfg(test)]
             growth_limit: None,
+            #[cfg(test)]
+            log_limit: None,
         })
     }
 
-    fn save(&mut self, pc: usize, at: usize, lazy: bool) -> Result<(), MatchError> {
+    fn save(&mut self, pc: usize, at: usize, keep_close: bool) -> Result<(), MatchError> {
         #[cfg(test)]
         if self.growth_limit == Some(self.choices.len() + self.frames.len()) {
             return Err(MatchError::Memory);
@@ -268,12 +293,17 @@ impl State {
             pc,
             at,
             checkpoint: self.log.len(),
-            lazy_high: if lazy { self.highest } else { 0 },
+            mark_limit: if keep_close { self.highest } else { 0 },
         });
         Ok(())
     }
 
-    fn enter(&mut self, at: usize, on_failure: Option<usize>) -> Result<(), MatchError> {
+    fn enter(
+        &mut self,
+        at: usize,
+        on_failure: Option<usize>,
+        history: History,
+    ) -> Result<(), MatchError> {
         #[cfg(test)]
         if self.growth_limit == Some(self.choices.len() + self.frames.len()) {
             return Err(MatchError::Memory);
@@ -284,6 +314,7 @@ impl State {
             checkpoint: self.log.len(),
             at,
             on_failure,
+            history,
         });
         Ok(())
     }
@@ -300,9 +331,47 @@ impl State {
 
     fn record(&mut self, undo: Undo) -> Result<(), MatchError> {
         if !self.choices.is_empty() || !self.frames.is_empty() {
+            #[cfg(test)]
+            if self.log_limit == Some(self.log.len()) {
+                return Err(MatchError::Memory);
+            }
             self.log.try_reserve(1).map_err(|_| MatchError::Memory)?;
             self.log.push(undo);
         }
+        Ok(())
+    }
+
+    fn compact(&mut self, history: &mut History, work: &mut Work<'_>) -> Result<(), MatchError> {
+        if self.log.len() <= history.threshold {
+            return Ok(());
+        }
+        // Only the first write to each capture is needed to undo the
+        // entire repeat. Local counters are initialized on re-entry.
+        let mut write = history.base;
+        for read in history.base..self.log.len() {
+            work.tick()?;
+            let saved = match self.log[read] {
+                Undo::Open(i, ..) => &mut self.dirty[i].saved_open,
+                Undo::Close(i, ..) => &mut self.dirty[i].saved_close,
+                Undo::Repeat(..) | Undo::Retried(_) => continue,
+            };
+            if !*saved {
+                *saved = true;
+                self.log.swap(write, read);
+                write += 1;
+            }
+        }
+        self.log.truncate(write);
+        for undo in &self.log[history.base..] {
+            work.tick()?;
+            match *undo {
+                Undo::Open(i, ..) => self.dirty[i].saved_open = false,
+                Undo::Close(i, ..) => self.dirty[i].saved_close = false,
+                Undo::Repeat(..) | Undo::Retried(_) => unreachable!(),
+            }
+        }
+        // Amortize scans even when each iteration touches a new group.
+        history.threshold = write.saturating_add((write - history.base).max(16));
         Ok(())
     }
 
@@ -312,6 +381,7 @@ impl State {
         entry: usize,
         at: usize,
         completed: bool,
+        work: &mut Work<'_>,
     ) -> Result<usize, MatchError> {
         let Op::Repeat {
             slot,
@@ -325,10 +395,17 @@ impl State {
             unreachable!()
         };
         let old = self.repeats[slot];
-        let count = if completed {
-            if mode == Mode::Possessive {
-                self.commit();
+        let mut history = History::default();
+        if mode == Mode::Possessive {
+            if completed {
+                history = self.commit().history;
+                self.compact(&mut history, work)?;
+            } else {
+                history.base = self.log.len();
+                history.threshold = history.base.saturating_add(16);
             }
+        }
+        let count = if completed {
             old.count.checked_add(1).ok_or(MatchError::Memory)?
         } else {
             0
@@ -343,13 +420,15 @@ impl State {
         }
         // Each repeat has a unique slot, initialized on entry. Only a choice
         // inside this frame can resume the counter after a later write.
-        if self.choices.len() > self.frames.last().map_or(0, |f| f.depth) {
+        if mode != Mode::Possessive
+            && self.choices.len() > self.frames.last().map_or(0, |f| f.depth)
+        {
             self.record(Undo::Repeat(slot, old))?;
         }
         self.repeats[slot] = Counter { count, start: at };
         let body = entry + 1;
         if mode == Mode::Possessive {
-            self.enter(at, (count >= min as usize).then_some(end))?;
+            self.enter(at, (count >= min as usize).then_some(end), history)?;
             return Ok(body);
         }
         if count < min as usize {
@@ -360,7 +439,7 @@ impl State {
         } else {
             (body, end)
         };
-        self.save(fallback, at, mode == Mode::Lazy)?;
+        self.save(fallback, at, code[entry].keep_close)?;
         Ok(first)
     }
 
@@ -379,7 +458,8 @@ impl State {
         }
         let Some(choice) = self.choices.pop() else {
             // No earlier checkpoint remains. Start the next candidate clean.
-            for i in 0..self.highest as usize {
+            for i in self.touched.drain(..) {
+                self.dirty[i].touched = false;
                 work.tick()?;
                 self.spans[i] = None;
                 self.opens[i] = Opening::default();
@@ -389,14 +469,14 @@ impl State {
             return Ok(None);
         };
         work.tick()?;
-        self.restore(choice.checkpoint, choice.lazy_high, work)?;
+        self.restore(choice.checkpoint, choice.mark_limit, work)?;
         Ok(Some((choice.pc, choice.at)))
     }
 
     fn restore(
         &mut self,
         checkpoint: usize,
-        lazy_high: u32,
+        mark_limit: u32,
         work: &mut Work<'_>,
     ) -> Result<(), MatchError> {
         let mut retried = Vec::new();
@@ -408,16 +488,26 @@ impl State {
                     self.highest = highest;
                 }
                 Undo::Close(i, old, last) => {
-                    // CPython's lazy repeat restores its mark limit after a
+                    // Some retries restore only the mark limit after a
                     // failed suffix. A closing mark below that limit remains
                     // visible to a condition inside the still-open group.
-                    if i + 1 < lazy_high as usize && !self.opens[i].retried_close {
+                    if i + 1 < mark_limit as usize && !self.opens[i].retried_close {
                         retried.try_reserve(1).map_err(|_| MatchError::Memory)?;
                         retried.push(i);
                         self.opens[i].retried_close = true;
                     }
                     self.spans[i] = old;
                     self.lastindex = last;
+                }
+                // An earlier retry may itself have exposed a closing mark.
+                // Preserve it through consecutive mark-limit retries.
+                Undo::Retried(i) => {
+                    if i + 1 < mark_limit as usize {
+                        retried.try_reserve(1).map_err(|_| MatchError::Memory)?;
+                        retried.push(i);
+                    } else {
+                        self.opens[i].retried_close = false;
+                    }
                 }
                 Undo::Repeat(slot, old) => self.repeats[slot] = old,
             }
@@ -427,9 +517,7 @@ impl State {
         for i in retried {
             work.tick()?;
             if self.opens[i].retried_close {
-                let mut old = self.opens[i];
-                old.retried_close = false;
-                self.record(Undo::Open(i, old, self.highest))?;
+                self.record(Undo::Retried(i))?;
             }
         }
         Ok(())
@@ -592,7 +680,7 @@ impl Vm<'_> {
                         hit
                     }
                     Op::Split(target) => {
-                        state.save(target, at, false)?;
+                        state.save(target, at, ins.keep_close)?;
                         true
                     }
                     Op::Jump(target) => {
@@ -601,6 +689,14 @@ impl Vm<'_> {
                     }
                     Op::Open(g) => {
                         let i = g as usize - 1;
+                        if !state.dirty[i].touched {
+                            state
+                                .touched
+                                .try_reserve(1)
+                                .map_err(|_| MatchError::Memory)?;
+                            state.touched.push(i);
+                            state.dirty[i].touched = true;
+                        }
                         state.record(Undo::Open(i, state.opens[i], state.highest))?;
                         state.highest = state.highest.max(g);
                         state.opens[i] = Opening {
@@ -628,7 +724,7 @@ impl Vm<'_> {
                         end,
                     } => {
                         if let Some(inner) = at.checked_sub(behind.unwrap_or(0) as usize) {
-                            state.enter(at, negative.then_some(end))?;
+                            state.enter(at, negative.then_some(end), History::default())?;
                             at = inner;
                             true
                         } else {
@@ -644,7 +740,7 @@ impl Vm<'_> {
                         frame.on_failure.is_none()
                     }
                     Op::EnterAtomic => {
-                        state.enter(at, None)?;
+                        state.enter(at, None, History::default())?;
                         true
                     }
                     Op::LeaveAtomic => {
@@ -655,11 +751,11 @@ impl Vm<'_> {
                         single_unit: true, ..
                     } if at > r.window.endpos => false,
                     Op::Repeat { .. } => {
-                        next = state.repeat(code, pc, at, false)?;
+                        next = state.repeat(code, pc, at, false, &mut work)?;
                         true
                     }
                     Op::Next(entry) => {
-                        next = state.repeat(code, entry, at, true)?;
+                        next = state.repeat(code, entry, at, true, &mut work)?;
                         true
                     }
                     Op::Accept => {
@@ -754,6 +850,47 @@ mod tests {
                 assert_eq!(vm.candidates(request).count(), 1);
                 assert_eq!(found, None);
             }
+        }
+    }
+
+    #[test]
+    fn committed_iterations_bound_history_with_an_outer_choice() {
+        let bytes = vec![b'a'; 4096];
+        let request = Request {
+            subject: &Source::Bytes(&bytes),
+            window: SearchWindow::new(bytes.len(), 0, isize::MAX),
+            next: 0,
+            mode: MatchMode::Full,
+            forbidden_empty: None,
+        };
+        for (pattern, groups) in [
+            ("a++|b", vec![]),
+            ("(a)++|b", vec![Some(4095..4096)]),
+            ("(a)++b|a{4096}", vec![None]),
+            ("(?:(a){2}+)++b|a{4096}", vec![None]),
+            ("(?:(a)|(b))++b|a{4096}", vec![None, None]),
+        ] {
+            let program = compile(
+                Profile::for_python(3, 14).unwrap(),
+                Source::Bytes(pattern.as_bytes()),
+                0,
+            )
+            .result
+            .unwrap();
+            let mut state = State::new(&program).unwrap();
+            state.log_limit = Some(32);
+            let found = Vm(&program)
+                .run(request, &mut Never, state)
+                .unwrap()
+                .unwrap();
+            assert_eq!(found.groups, groups, "{pattern}");
+            assert_eq!(
+                found.lastindex,
+                groups
+                    .iter()
+                    .position(Option::is_some)
+                    .map(|i| i as u32 + 1)
+            );
         }
     }
 
