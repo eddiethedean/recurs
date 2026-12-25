@@ -156,6 +156,12 @@ ms = [m.search(b"(?P<slice>bc)(def)", buf) for m in (re, recurs)]
 for value in [b"", b"!", b"bb", b"abcdefg", b"ghi", b"12345678"]:
     buf[:] = value
     compare(*map(result, ms), value)
+    compare(ms[0][1], ms[1][1], value)
+    compare(ms[0].group(1, 2), ms[1].group(1, 2), value)
+    # Neither successful extraction nor a later invalid key may pin the buffer.
+    assert outcome(ms[1].group, 1, 9)[0] is IndexError
+    buf.append(0)
+    buf.pop()
 
 
 class Mutable(bytearray):

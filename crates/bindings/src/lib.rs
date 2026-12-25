@@ -83,15 +83,21 @@ impl<'py> IntoPyObject<'py> for Value<'py> {
     }
 }
 
-// Snapshot only the requested range. Re-fetch on every group access because
-// a mutable subject may have been resized or changed since matching.
-fn copy_array<'py>(s: &Bound<'py, PyAny>, start: usize, end: usize) -> PyResult<Bound<'py, PyAny>> {
+// Re-fetch mutable subjects on each access and release the export using
+// the caller's attachment. Dropping PyBuffer would attach a second time.
+fn with_array<T>(
+    s: &Bound<'_, PyAny>,
+    read: impl FnOnce(&[pyo3::buffer::ReadOnlyCell<u8>]) -> PyResult<T>,
+) -> PyResult<T> {
     let py = s.py();
-    let buffer = pyo3::buffer::PyBuffer::<u8>::get(s)?;
-    let bytes = buffer
+    let buffer = pyo3::buffer::PyUntypedBuffer::get(s)?;
+    let result = buffer
+        .as_typed::<u8>()?
         .as_slice(py)
-        .ok_or_else(|| PyTypeError::new_err("expected contiguous buffer"))?;
-    copy_range(py, bytes, start, end)
+        .ok_or_else(|| PyTypeError::new_err("expected contiguous buffer"))
+        .and_then(read);
+    buffer.release(py);
+    result
 }
 
 fn copy_range<'py>(
@@ -186,19 +192,19 @@ impl Match {
             );
         }
         if text.is_exact_instance_of::<PyByteArray>() {
-            let buf = pyo3::buffer::PyBuffer::<u8>::get(text)?;
-            let bytes = buf
-                .as_slice(py)
-                .ok_or_else(|| PyTypeError::new_err("expected contiguous buffer"))?;
-            return PyTuple::new(
-                py,
-                self.record.groups.iter().map(|span| {
-                    Value(match span {
-                        Some(s) => copy_range(py, bytes, s.start, s.end),
-                        None => Ok(default.cloned().unwrap_or_else(|| py.None().into_bound(py))),
-                    })
-                }),
-            );
+            return with_array(text, |bytes| {
+                PyTuple::new(
+                    py,
+                    self.record.groups.iter().map(|span| {
+                        Value(match span {
+                            Some(s) => copy_range(py, bytes, s.start, s.end),
+                            None => {
+                                Ok(default.cloned().unwrap_or_else(|| py.None().into_bound(py)))
+                            }
+                        })
+                    }),
+                )
+            });
         }
         PyTuple::new(
             py,
@@ -242,7 +248,7 @@ impl Match {
             return Ok(PyBytes::new(py, &bytes[a as usize..b as usize]).into_any());
         }
         if s.is_exact_instance_of::<PyByteArray>() {
-            return copy_array(s, a as usize, b as usize);
+            return with_array(s, |bytes| copy_range(py, bytes, a as usize, b as usize));
         }
         self.re.bind(py).call_method1("_slice_buffer", (s, a, b))
     }
