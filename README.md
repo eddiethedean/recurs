@@ -1,5 +1,7 @@
 # recurs 0.4.0
 
+**recurs** stands for **R**egular **E**xpressions **C**ompiled **U**sing **R**u**s**t.
+
 recurs compiles Python regular expressions in Rust and matches text and bytes with a backtracking VM. It follows the syntax rules of CPython 3.11 through 3.15.
 
 ```python
