@@ -33,10 +33,9 @@ jobs:
           - {runner: ubuntu-24.04-arm, platform: manylinux_aarch64}
           - {runner: ubuntu-24.04, platform: musllinux_x86_64}
           - {runner: ubuntu-24.04-arm, platform: musllinux_aarch64}
-          - {runner: macos-15, platform: macosx_arm64}
           - {runner: windows-2025, platform: win_amd64}
           - {runner: windows-11-arm, platform: win_arm64}
-    steps:
+    steps: &wheel-steps
       - uses: actions/checkout@v4
       - name: Install native Rust on Windows ARM64
         if: matrix.platform == 'win_arm64'
@@ -54,8 +53,19 @@ jobs:
           path: wheelhouse/*.whl
           if-no-files-found: error
 
+  # Run the full matrix on manual builds and releases. A queued macOS
+  # runner must never hold up the pinned Linux compatibility checks.
+  macos-wheels:
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    runs-on: macos-15
+    strategy:
+      matrix:
+        platform: [macosx_arm64]
+    steps: *wheel-steps
+
   check-wheels:
-    needs: wheels
+    needs: [wheels, macos-wheels]
+    if: ${{ !cancelled() && needs.wheels.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -64,7 +74,7 @@ jobs:
           pattern: release-wheel-*
           merge-multiple: true
           path: dist
-      - run: python3 tests/check_wheels.py dist
+      - run: python3 tests/check_wheels.py dist ${{ needs.macos-wheels.result == 'skipped' && '--without-macos' || '' }}
 
   compatibility:
     needs: wheels

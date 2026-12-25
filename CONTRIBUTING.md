@@ -45,7 +45,7 @@ Each run writes a Markdown dashboard, raw outcomes, subprocess logs, ownership, 
 
 ## Wheel coverage
 
-Pull requests, pushes to `main`, manual compatibility runs and releases build 35 wheels, one for each combination of seven targets and five GIL-enabled CPython versions (3.11 through 3.15). Other branch pushes run the pinned Linux checks with locally built wheels.
+Pull requests and pushes to `main` build 30 Linux and Windows wheels across five GIL-enabled CPython versions (3.11 through 3.15). Other branch pushes run the pinned Linux checks with locally built wheels. To include macOS for a branch, run the Compatibility workflow manually on that branch. Manual runs and releases require all 35 wheels. The pinned Linux checks can start while macOS builds.
 
 | Target | x86-64 runner | ARM64 runner | Minimum runtime |
 | --- | --- | --- | --- |
@@ -56,7 +56,7 @@ Pull requests, pushes to `main`, manual compatibility runs and releases build 35
 
 [cibuildwheel](cibuildwheel.toml) builds on the target CPU using the available CPython patch versions. Each installed wheel runs the compiler, literal, capture and advanced syntax fixtures. Linux builds use the manylinux_2_28 and musllinux_1_2 containers. The full compatibility suite installs the same manylinux x86-64 wheels on the five exact interpreter pins. This includes the Unix signal check.
 
-Run `python3 tests/check_wheels.py dist` on the combined wheel artifacts. Add `--sdist` for the release directory containing the source archive. Missing targets, duplicate targets and unexpected files fail validation.
+Run `python3 tests/check_wheels.py dist` on the combined wheel artifacts. Use `--without-macos` for the 30-wheel commit matrix or `--sdist` for the full release directory containing the source archive. Missing targets, duplicate targets and unexpected files fail validation.
 
 ## Publishing
 

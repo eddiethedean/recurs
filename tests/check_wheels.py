@@ -16,11 +16,14 @@ PLATFORMS = {
 }
 
 
-def check(directory, version, sdist=False):
+def check(directory, version, sdist=False, *, without_macos=False):
+    if sdist and without_macos:
+        raise ValueError("Release distributions require macOS wheels")
+    platforms = PLATFORMS - {"macosx_11_0_arm64"} if without_macos else PLATFORMS
     expected = {
         f"recurs-{version}-cp3{minor}-cp3{minor}-{platform}.whl"
         for minor in range(11, 16)
-        for platform in PLATFORMS
+        for platform in platforms
     }
     if sdist:
         expected.add(f"recurs-{version}.tar.gz")
@@ -36,6 +39,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--sdist", action="store_true")
+    parser.add_argument("--without-macos", action="store_true")
     args = parser.parse_args()
     workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]
-    check(args.directory, workspace["package"]["version"], args.sdist)
+    check(
+        args.directory,
+        workspace["package"]["version"],
+        args.sdist,
+        without_macos=args.without_macos,
+    )
