@@ -167,7 +167,7 @@ def overview(pairs, before=None):
     return fig
 
 
-def detail(section, pairs, memory=False):
+def detail(section, pairs, memory=False, previous=None):
     field = "peak_kib" if memory else "median_ns"
     step = 34
     note = (
@@ -175,18 +175,22 @@ def detail(section, pairs, memory=False):
         if memory
         else "Median time per operation. Each pair uses its own scale. Shorter bars are faster. The ratio is recurs time ÷ re time."
     )
+    if previous:
+        note = "Median recurs time per search on a common scale. Shorter bars are faster. The ratio is after ÷ before."
     title = "PR 5 regression cases" if section == "Review cases" else section
     fig, ax, label, height = canvas(title, note, len(pairs), pairs[0]["re"], step)
     for x, text, color in [
         (38, "WORKLOAD", MUTED),
         (307, "INPUT", MUTED),
-        (794, "re", BLUE),
-        (920, "recurs", GREEN),
+        (794, "Before" if previous else "re", BLUE),
+        (920, "After" if previous else "recurs", GREEN),
         (1060, "RATIO", MUTED),
     ]:
         label(x, 117, text, 10, color, "bold", "right" if x > 700 else "left")
     label(408, 117, "PEAK MEMORY" if memory else "ELAPSED TIME", 9, MUTED, "bold")
     maximum = max(float(row[field]) for pair in pairs for row in pair.values())
+    if previous:
+        maximum = max(float(pair["recurs"][field]) for pair in previous + pairs)
     for i, pair in enumerate(pairs):
         ref = pair["re"]
         y = 132 + (i + 0.5) * step
@@ -198,7 +202,9 @@ def detail(section, pairs, memory=False):
             kind = f"{int(ref['units']):,} B"
         label(307, y, kind, 9, MUTED)
         a, b = (float(pair[e][field]) for e in ["re", "recurs"])
-        limit = maximum if memory else max(a, b)
+        if previous:
+            a = float(previous[i]["recurs"][field])
+        limit = maximum if memory or previous else max(a, b)
         unit, divisor = (
             ("MiB", 1024)
             if memory
@@ -250,7 +256,19 @@ def render(source, output, pdf, before=None):
 
         save("overview", overview(pairs))
         if before:
-            save("changes", overview(pairs, read(before)))
+            baseline = read(before)
+            save("changes", overview(pairs, baseline))
+            short = "Search · 32 B"
+            if short in sections:
+                prior = [p for p in baseline if p["re"]["section"] == short]
+                save(
+                    "short-changes",
+                    detail(
+                        "32 B searches before and after optimization",
+                        sections[short],
+                        previous=prior,
+                    ),
+                )
         for section, rows in sections.items():
             name = "-".join(section.lower().replace("·", "").split())
             save(name, detail(section, rows))

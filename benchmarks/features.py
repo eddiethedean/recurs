@@ -201,6 +201,64 @@ def cases():
                         size=size,
                     )
 
+    for kind in ["text", "bytes"]:
+        for label, pattern, text in [
+            ("Literal", "BUG-42", "BUG-42"),
+            ("Literal in two captures", "(BUG)-(42)", "BUG-42"),
+            ("Two runs", "[A-Z]+-[0-9]+", "BUG-42"),
+            ("Single token captured", "([A-Z]+)", "BUG"),
+            ("Retry required", "([A-Z]+)([A-Z])", "ABCDE"),
+            ("Long run", "([a-z]+):([0-9]+)", "a" * 4096 + ":123"),
+            ("Missing delimiter", "([a-z]+):([0-9]+)", "a" * 4096),
+            ("Long literal retry", "(a+)ab", "a" * 256 + "b"),
+            ("Repeated range capture", "([a-z])++!", "x" * 4096 + "!"),
+        ]:
+            yield Case(
+                "Capture runs",
+                label,
+                pattern,
+                text,
+                kind=kind,
+                hit=label != "Missing delimiter",
+            )
+    for kind in ("text", "bytes", "bytearray"):
+        for label, op in [
+            ("First group", "m[1]"),
+            ("By name", 'm.group("id")'),
+            ("All groups", "m.groups()"),
+            ("Dictionary", "m.groupdict()"),
+            ("All spans", "m.regs"),
+            ("Span and last name", "(m.span(1),m.lastgroup)"),
+        ]:
+            yield Case(
+                "Match and extract",
+                label,
+                r"(?P<tag>[A-Z]+)-(?P<id>\d+)(x)?",
+                "BUG-42",
+                kind=kind,
+                op=op,
+            )
+    for label, p, t, op in [
+        ("Wide Unicode", "(🔧+)(λ+)", "🔧🔧λ", "m.groups()"),
+        ("Unmatched default", "(a)?(b)", "b", "m.groups('fallback')"),
+        ("Multiple keys", "(?P<tag>BUG)-(?P<id>42)", "BUG-42", "m.group(0,1,'id')"),
+        (
+            "64 names",
+            "".join(f"(?P<g{i}>a)" for i in range(64)),
+            "a" * 64,
+            "m.lastgroup",
+        ),
+        (
+            "64 named groups",
+            "".join(f"(?P<g{i}>a)" for i in range(64)),
+            "a" * 64,
+            "m.groupdict()",
+        ),
+        ("Named start", "(?P<a>a)(?P<b>b)", "ab", "m.start('b')"),
+        ("Numeric end", "(a)(b)", "ab", "m.end(1)"),
+    ]:
+        yield Case("Extra access", label, p, t, op)
+
 
 def prepare(engine, case):
     """Return a callable and an optional per-batch setup, both outside timing."""
@@ -240,6 +298,8 @@ def prepare(engine, case):
         method = getattr(m, op.split(".")[1])
         return lambda: method(pattern, text), None, 1
     compiled = m.compile(pattern)
+    if case.section in ("Match and extract", "Extra access"):
+        return extraction(compiled.fullmatch, text, case)
     if case.section == "Result access":
         match = compiled.fullmatch(text)
         if op == "pattern equality":
@@ -286,6 +346,34 @@ def prepare(engine, case):
     return lambda: method(text), None, 1
 
 
+def extraction(fn, text, c):
+    def span_and_last():
+        m = fn(text)
+        return (m.span(1), m.lastgroup)
+
+    if c.section == "Match and extract":
+        call = {
+            "First group": lambda: fn(text)[1],
+            "By name": lambda: fn(text).group("id"),
+            "All groups": lambda: fn(text).groups(),
+            "Dictionary": lambda: fn(text).groupdict(),
+            "All spans": lambda: fn(text).regs,
+            "Span and last name": span_and_last,
+        }[c.label]
+    else:
+        m = fn(text)
+        call = {
+            "Wide Unicode": lambda: m.groups(),
+            "Unmatched default": lambda: m.groups("fallback"),
+            "Multiple keys": lambda: m.group(0, 1, "id"),
+            "64 names": lambda: m.lastgroup,
+            "64 named groups": lambda: m.groupdict(),
+            "Named start": lambda: m.start("b"),
+            "Numeric end": lambda: m.end(1),
+        }[c.label]
+    return call, None, 1
+
+
 def validate(case):
     def outcome(engine):
         fn, _, _ = prepare(engine, case)
@@ -297,7 +385,12 @@ def validate(case):
             return isinstance(value, int) and value == fn()
         if case.op == "repr":
             return value.replace("<recurs.Match", "<re.Match")
-        if case.section in ("Result access", "Compilation"):
+        if case.section in (
+            "Result access",
+            "Compilation",
+            "Match and extract",
+            "Extra access",
+        ):
             if value is None or (case.op == "warning" and not value):
                 raise ValueError(case.label)
             return value
